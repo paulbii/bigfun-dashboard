@@ -20,6 +20,7 @@ from dashboard import (  # noqa: E402
     mail_is_fresh,
     peak_saturdays,
     sales_year,
+    turnaway_breakdown,
     turnaways_as_of,
 )
 
@@ -187,3 +188,26 @@ def test_mail_is_fresh_within_three_days():
     assert mail_is_fresh(pd.Timestamp("2026-12-09 05:30"), date(2026, 12, 12))
     assert not mail_is_fresh(pd.Timestamp("2026-12-08 05:30"), date(2026, 12, 12))
     assert not mail_is_fresh(None, date(2026, 12, 12))
+
+
+# -- turn-away breakdown --------------------------------------------------------
+
+def test_turnaway_breakdown_splits_true_capacity_from_our_limits():
+    df = pd.DataFrame({
+        "Event Date": ["5/1/2027"] * 6 + ["5/8/2027"],
+        "Inquiry Date": ["9/1/2026"] * 6 + ["12/20/2026"],
+        "Resolution": ["Full", "Full", "Full", "Full", "We turn down", "Booked", "Full"],
+        "Capacity Status (if Full)": ["True Capacity", "Artificial Cap (capacity unknown)",
+                                      "Artificial Cap (holding for AAG)", "Artificial Cap (capacity known)",
+                                      "", "", "True Capacity"],
+        "Event Type": [""] * 7,
+        "Venue (if known)": ["Kohl"] * 7,
+    })
+    got = turnaway_breakdown(df, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {"true": 1, "unknown": 1, "aag": 1, "known": 1, "unmarked": 1}
+
+
+def test_turnaway_breakdown_without_the_column():
+    df = pd.DataFrame({"Event Date": ["5/1/2027"], "Inquiry Date": ["9/1/2026"], "Resolution": ["Full"],
+                       "Event Type": [""], "Venue (if known)": ["Kohl"]})
+    assert turnaway_breakdown(df, 2027, pd.Timestamp("2026-12-12"))["unmarked"] == 1

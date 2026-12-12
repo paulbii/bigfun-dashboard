@@ -10,7 +10,7 @@ Two tabs.
 - **Events booked**: against the same day one and two years earlier (Booking Snapshots, Year Ahead and Year Comparison tabs; the latest day with a number)
 - **Couples who asked**: wedding inquiries for the year, asked by today, against the same date a year earlier, with how many are still deciding. Counted from the `Inquiries (mail)` tab of Booking Snapshots, which `inquiry_mail_count.py` (dj-availability-checker, on Paul's Mac) rewrites each morning from his filed sales mail. If that tab is more than 3 days old, the card falls back to the Inquiry Tracker counted up to 60 days ago (the tracker logs a couple when they decide: 73% within 30 days of asking, 82% within 60, 92% within 90). Split by Saturday, Friday or Sunday, Monday to Thursday, and April to July
 - **Peak Saturdays full**: April to October, from the Matrix's NO SPOTS column, with the count down to one spot (1 SPOT column) underneath
-- **Couples turned away**: Full or We turn down, against the same point a year earlier
+- **Couples turned away**: Full or We turn down, against the same point a year earlier; the caption splits them by the tracker's Capacity Status: true capacity vs our own limits (capacity unknown, holding for AAG, capacity known), and unmarked (rows logged before the field existed have none, so last year can't be split)
 - **Pace chart**: the year and the two before it, lined up by date
 - **Upcoming Events**: next 14 days from the FileMaker gig database
 - **Events Booked by DJ**: per-DJ counts from the Matrix

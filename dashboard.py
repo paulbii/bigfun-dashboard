@@ -284,6 +284,24 @@ def turnaways_as_of(df, year, cutoff):
     return int(rows["Resolution"].astype(str).str.strip().isin(CAPACITY_RESOLUTIONS).sum())
 
 
+
+def turnaway_breakdown(df, year, cutoff):
+    """The turn-aways counted by turnaways_as_of, by the tracker's Capacity
+    Status: every DJ booked (true), or a limit we set (capacity unknown,
+    holding for AAG, capacity known), or nothing marked."""
+    out = {"true": 0, "unknown": 0, "aag": 0, "known": 0, "unmarked": 0}
+    rows = _wedding_inquiries(df, year)
+    if rows.empty:
+        return out
+    rows = rows[(rows["_inquiry"] <= cutoff)
+                & rows["Resolution"].astype(str).str.strip().isin(CAPACITY_RESOLUTIONS)]
+    status = rows.get("Capacity Status (if Full)", pd.Series("", index=rows.index)).fillna("").astype(str).str.strip()
+    names = {"True Capacity": "true", "Artificial Cap (capacity unknown)": "unknown",
+             "Artificial Cap (holding for AAG)": "aag", "Artificial Cap (capacity known)": "known"}
+    for value in status:
+        out[names.get(value, "unmarked")] += 1
+    return out
+
 def peak_saturdays(matrix_values, year):
     """Peak Saturdays (April-October) in a Matrix year tab: how many, how many
     show NO SPOTS, how many show 1 SPOT. A Saturday missing from the tab is open."""
@@ -1911,7 +1929,13 @@ def render_glance(year):
             )
     with c4:
         st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
-        st.caption("Full, or we turned the date down. Compared with the same point a year earlier.")
+        why = turnaway_breakdown(inquiry_df, year, pd.Timestamp(today))
+        limits = why["unknown"] + why["aag"] + why["known"]
+        st.caption(
+            f"{why['true']} because we were full, {limits} because of our own limits "
+            f"({why['unknown']} capacity unknown, {why['aag']} held for AAG, {why['known']} capacity known), "
+            f"{why['unmarked']} unmarked. Compared with the same point a year earlier."
+        )
 
     asked_by = "today" if from_mail else f"{cutoff:%b} {cutoff.day}"
     st.markdown(f"**Who's asking:** couples who asked by {asked_by}, by wedding day")
