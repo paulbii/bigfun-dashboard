@@ -231,6 +231,20 @@ def test_booking_rate_counts_decided_couples_by_cutoff_leaving_out_turnaways_and
     assert got == {"booked": 2, "decided": 3, "rate": 2 / 3, "undated": 1}
 
 
+def test_booking_rate_places_a_blank_decision_date_by_when_the_row_was_logged():
+    df = pd.DataFrame({
+        "Timestamp": ["10/1/2026 9:00:00", "11/8/2026 19:21:14", "12/20/2026 8:00:00"],
+        "Event Date": ["5/1/2027"] * 3,
+        "Inquiry Date": ["9/1/2026"] * 3,
+        "Decision Date": ["10/1/2026", "", ""],
+        "Resolution": ["Booked", "Cold", "Cold"],
+        "Event Type": [""] * 3,
+        "Venue (if known)": ["Kohl"] * 3,
+    })
+    got = booking_rate_as_of(df, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {"booked": 1, "decided": 2, "rate": 0.5, "undated": 0}
+
+
 def test_booking_rate_none_when_nobody_decided():
     df = pd.DataFrame({"Event Date": ["5/1/2027"], "Inquiry Date": ["9/1/2026"], "Decision Date": [""],
                        "Resolution": ["Booked"], "Event Type": [""], "Venue (if known)": ["Kohl"]})

@@ -306,8 +306,9 @@ def turnaway_breakdown(df, year, cutoff):
 def booking_rate_as_of(df, year, cutoff):
     """Of the couples for `year` weddings who had decided by `cutoff` (Decision
     Date), how many booked. Turn-aways and cancellations are left out: they say
-    nothing about how the conversation went. Rows with no Decision Date can't be
-    placed in time and are counted separately as undated."""
+    nothing about how the conversation went. A row with no Decision Date is placed
+    by its Timestamp, the time Paul logged it: logged by `cutoff` means decided by
+    then. Rows with neither are counted separately as undated."""
     out = {"booked": 0, "decided": 0, "rate": None, "undated": 0}
     rows = _wedding_inquiries(df, year)
     if rows.empty:
@@ -315,6 +316,8 @@ def booking_rate_as_of(df, year, cutoff):
     res = rows["Resolution"].astype(str).str.strip()
     rows = rows[~res.isin(CAPACITY_RESOLUTIONS) & (res != "Canceled")]
     decided_on = pd.to_datetime(rows["Decision Date"], errors="coerce")
+    if "Timestamp" in rows.columns:
+        decided_on = decided_on.fillna(pd.to_datetime(rows["Timestamp"], errors="coerce").dt.normalize())
     out["undated"] = int(decided_on.isna().sum())
     rows = rows[decided_on <= cutoff]
     out["decided"] = len(rows)
@@ -1966,34 +1969,40 @@ def render_glance(year):
     c1, c2, c5 = st.columns(3)
     with c1:
         st.metric(f"{year} events booked", booked if booked is not None else "–", delta=vs(booked, prev))
-        parts = [f"{year - 1} at this point: {prev}" if prev is not None else None,
-                 f"{year - 2}: {prev2}" if prev2 is not None else None]
-        st.caption(" · ".join(p for p in parts if p) + f" (as of {as_of:%b} {as_of.day})")
+        parts = [f"Same day last year: {prev}." if prev is not None else None,
+                 f"Two years ago: {prev2}." if prev2 is not None else None]
+        st.caption(f"Events on the books for {year}, from the gig database's nightly count "
+                   f"(as of {as_of:%b} {as_of.day}). " + " ".join(p for p in parts if p))
     with c2:
         st.metric(f"Couples who asked about {year} weddings", asked["total"],
                   delta=vs(asked["total"], asked_prev["total"]))
         if from_mail:
             st.caption(
-                f"Asked by today, from filed sales email (updated {mail_run:%b} {mail_run.day}). "
-                f"{asked['open']} still deciding. Compared with the same date a year earlier."
+                f"Couples who have emailed us about a {year} wedding, counted each morning from Paul's "
+                f"filed sales email (last counted {mail_run:%b} {mail_run.day}). {asked['open']} haven't "
+                f"decided yet. Same date last year: {asked_prev['total']}."
             )
         else:
-            stale = (f"Sales email count last updated {mail_run:%b} {mail_run.day}, too old to use. "
-                     if mail_run is not None else "")
+            stale = (f"The count from Paul's sales email was last updated {mail_run:%b} {mail_run.day}, "
+                     "too long ago to use, so this comes from his Inquiry Tracker instead. "
+                     if mail_run is not None else "From Paul's Inquiry Tracker. ")
             st.caption(
-                f"{stale}Asked by {cutoff:%b} {cutoff.day}, {INQUIRY_SETTLE_DAYS} days back: the tracker logs a couple "
+                f"{stale}Couples who had asked by {cutoff:%b} {cutoff.day}. Paul logs a couple in the tracker "
                 f"when they decide, so the last {INQUIRY_SETTLE_DAYS} days are still filling in "
-                f"({asked_since} logged so far)."
+                f"({asked_since} logged since then). Same point last year: {asked_prev['total']}."
             )
     with c5:
         pct = lambda r: f"{r['rate']:.0%}" if r["rate"] is not None else "–"
         delta = (f"{(rate['rate'] - rate_prev['rate']) * 100:+.0f} pts vs {year - 1}"
                  if rate["rate"] is not None and rate_prev["rate"] is not None else None)
         st.metric("Booking rate so far", pct(rate), delta=delta)
-        undated = f" {rate['undated']} rows with no decision date are left out." if rate["undated"] else ""
+        undated = (f" {rate['undated']} couples with no date recorded aren't counted."
+                   if rate["undated"] else "")
         st.caption(
-            f"{rate['booked']} of the {rate['decided']} couples who have decided booked "
-            f"({year - 1} at this point: {pct(rate_prev)}). Turn-aways and cancellations not counted.{undated}"
+            f"Of the {rate['decided']} couples who have given us an answer, {rate['booked']} booked. "
+            f"Same point last year: {rate_prev['booked']} of {rate_prev['decided']}. From Paul's Inquiry "
+            f"Tracker, where he records each couple's outcome. Couples we turned away and "
+            f"cancellations aren't counted.{undated}"
         )
 
     c3, c4, _ = st.columns(3)
@@ -2001,17 +2010,18 @@ def render_glance(year):
         if sats:
             st.metric("Peak Saturdays full", f"{sats['full']} of {sats['total']}")
             st.caption(
-                f"{sats['one_spot']} more are down to one spot. "
-                "April to October, as the Matrix shows them today."
+                f"Saturdays from April to October with no spots left, from the DJ Availability Matrix. "
+                f"{sats['one_spot']} more have one spot left."
             )
     with c4:
         st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
         why = turnaway_breakdown(inquiry_df, year, pd.Timestamp(today))
         limits = why["unknown"] + why["aag"] + why["known"]
         st.caption(
-            f"{why['true']} because we were full, {limits} because of our own limits "
-            f"({why['unknown']} capacity unknown, {why['aag']} held for AAG, {why['known']} capacity known), "
-            f"{why['unmarked']} unmarked. Compared with the same point a year earlier."
+            f"Couples we had to say no to, from Paul's Inquiry Tracker. {why['true']} because every DJ "
+            f"was booked. {limits} because of limits we set: {why['unknown']} while {year} DJ availability "
+            f"wasn't known yet, {why['aag']} dates held for Allied Arts Guild couples, {why['known']} other "
+            f"limits. {why['unmarked']} with no reason recorded. Same point last year: {turned_prev}."
         )
 
     asked_by = "today" if from_mail else f"{cutoff:%b} {cutoff.day}"
@@ -2030,9 +2040,12 @@ def render_glance(year):
         columns=["", str(year), f"{year - 1} at this point", "Change"],
     ).set_index("")
     left.table(split)
+    left.caption("Saturday, Friday and so on is the day of the wedding. Same source as the couples-asked count.")
     right.markdown(f"**Where couples are asking:** weddings asked about by {asked_by}, by venue")
     if from_mail:
         right.table(venue_demand(mail_df, year, cutoff, pd.Timestamp(_years_back(today, 1))).set_index("Venue"))
+        right.caption("From Paul's sales email: the venue as written in the email's subject line. "
+                      "Some couples write before they have a venue, or the subject doesn't name it.")
     else:
         right.caption("Needs the sales email count, which is out of date right now.")
 
