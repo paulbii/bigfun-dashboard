@@ -8,8 +8,8 @@ Two tabs.
 
 **Sales year at a glance** (the year being sold: next year from September 1, else this year)
 - **Events booked**: against the same day one and two years earlier (Booking Snapshots, Year Ahead and Year Comparison tabs; the latest day with a number)
-- **Couples who asked**: wedding inquiries for the year, counted up to 90 days ago for both years, because the Inquiry Tracker logs a couple when they decide (measured 2026-12-12: 93-100% of a month's inquiries are logged within 90 days). Venue handoffs and non-wedding event types are left out. Split by Saturday, Friday or Sunday, Monday to Thursday, and April to July
-- **Peak Saturdays with 1 spot or none**: April to October, from the Matrix's NO SPOTS and 1 SPOT columns
+- **Couples who asked**: wedding inquiries for the year, asked by today, against the same date a year earlier, with how many are still deciding. Counted from the `Inquiries (mail)` tab of Booking Snapshots, which `inquiry_mail_count.py` (dj-availability-checker, on Paul's Mac) rewrites each morning from his filed sales mail. If that tab is more than 3 days old, the card falls back to the Inquiry Tracker counted up to 60 days ago (the tracker logs a couple when they decide: 73% within 30 days of asking, 82% within 60, 92% within 90). Split by Saturday, Friday or Sunday, Monday to Thursday, and April to July
+- **Peak Saturdays full**: April to October, from the Matrix's NO SPOTS column, with the count down to one spot (1 SPOT column) underneath
 - **Couples turned away**: Full or We turn down, against the same point a year earlier
 - **Pace chart**: the year and the two before it, lined up by date
 - **Upcoming Events**: next 14 days from the FileMaker gig database
@@ -24,7 +24,7 @@ The venue-tier tables and action lists were removed 2026-12-12: they read the re
 
 | Source | What It Provides |
 |--------|------------------|
-| Booking Snapshots Sheet | Booking pace by day (Year Ahead, Year Comparison) |
+| Booking Snapshots Sheet | Booking pace by day (Year Ahead, Year Comparison); couples who asked (Inquiries (mail), written by the Mac job) |
 | Inquiry Tracker Sheet | Lead metrics, conversion, lead time |
 | FileMaker Gig Database | Upcoming events with venue/DJ details |
 | Availability Matrix Sheet | Per-DJ counts, NO SPOTS / 1 SPOT dates |

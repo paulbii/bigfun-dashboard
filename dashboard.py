@@ -131,6 +131,14 @@ def get_year_comparison_data():
 
 
 @st.cache_data(ttl=3600)
+def get_mail_inquiries():
+    """Booking Snapshots 'Inquiries (mail)' tab as (rows, last run); see mail_inquiries_frame."""
+    client = get_google_client()
+    sheet = open_spreadsheet_with_retry(client, BOOKING_SNAPSHOTS_SHEET_ID)
+    return mail_inquiries_frame(sheet.worksheet("Inquiries (mail)").get_all_values())
+
+
+@st.cache_data(ttl=3600)
 def get_year_ahead_data():
     """Booking Snapshots 'Year Ahead' tab: events booked for year Y on each
     calendar day of year Y-1 (one column per event year)."""
@@ -157,12 +165,13 @@ def get_matrix_values(year):
 # SALES-YEAR GLANCE (top of the page)
 # =============================================================================
 
-# Couples asking are counted up to this many days ago. The Inquiry Tracker gets
-# a row when a couple decides, not when they ask: measured 2026-12-12, about a
-# third of a month's inquiries are logged after that month ends, and 93-100%
-# within 90 days. Counting both years to the same 90-days-back point compares
-# like with like.
-INQUIRY_SETTLE_DAYS = 90
+# When the mail tab is stale, couples asking fall back to the tracker, counted up
+# to this many days ago. The Inquiry Tracker gets
+# a row when a couple decides, not when they ask: measured 2026-12-12 on couples
+# who asked January to July 2026, 73% were logged within 30 days, 82% within 60
+# and 92% within 90. Last year's numbers are complete, so a shorter window only
+# understates this year; 60 days keeps that small and still reads recent.
+INQUIRY_SETTLE_DAYS = 60
 
 PEAK_MONTHS = range(4, 11)  # April through October
 SPRING_MONTHS = range(4, 8)  # April through July (the 2026-11-30 marketing goal)
@@ -298,6 +307,53 @@ def peak_saturdays(matrix_values, year):
             elif "SPOT" in cell(one_col):
                 one_spot += 1
     return {"total": total, "full": full, "one_spot": one_spot}
+
+
+MAIL_STALE_DAYS = 3  # older than this, the mail tab is ignored and the tracker card shows instead
+
+
+def mail_inquiries_frame(values):
+    """(rows, last run) from the Booking Snapshots 'Inquiries (mail)' tab, which
+    inquiry_mail_count.py on Paul's Mac rewrites each morning: one row per couple
+    who asked, from his filed sales mail. The header row ends with 'Last run', <time>."""
+    if not values or not values[0]:
+        return pd.DataFrame(), None
+    header = values[0]
+    last_run = None
+    if "Last run" in header and header.index("Last run") + 1 < len(header):
+        last_run = pd.to_datetime(header[header.index("Last run") + 1], errors="coerce")
+        last_run = None if pd.isna(last_run) else last_run
+    cut = header.index("Last run") if "Last run" in header else len(header)
+    columns = [c for c in header[:cut] if c]
+    df = pd.DataFrame([row[: len(columns)] + [""] * (len(columns) - len(row)) for row in values[1:]], columns=columns)
+    return df, last_run
+
+
+def mail_is_fresh(last_run, today):
+    return last_run is not None and (pd.Timestamp(today) - last_run.normalize()).days <= MAIL_STALE_DAYS
+
+
+def mail_couples_asking(df, year, cutoff):
+    """Like couples_asking, from the mail tab: weddings for `year` asked by
+    `cutoff`, split the same way, plus how many are still deciding."""
+    empty = {"total": 0, "saturday": 0, "fri_sun": 0, "other_days": 0, "april_july": 0, "open": 0}
+    if df is None or df.empty:
+        return empty
+    event = pd.to_datetime(df["event_date"], errors="coerce")
+    asked = pd.to_datetime(df["asked_date"], errors="coerce")
+    rows = df[(df["kind"] == "wedding") & (event.dt.year == year) & (asked <= cutoff)]
+    if rows.empty:
+        return empty
+    ev = pd.to_datetime(rows["event_date"])
+    weekday = ev.dt.day_of_week
+    return {
+        "total": len(rows),
+        "saturday": int((weekday == 5).sum()),
+        "fri_sun": int(weekday.isin([4, 6]).sum()),
+        "other_days": int(weekday.isin([0, 1, 2, 3]).sum()),
+        "april_july": int(ev.dt.month.isin(SPRING_MONTHS).sum()),
+        "open": int((rows["status"] == "open").sum()),
+    }
 
 
 def dedupe_inquiries(df):
@@ -1795,10 +1851,23 @@ def render_glance(year):
         inquiry_df = get_inquiry_tracker_data()
     except Exception as e:
         st.warning(f"Could not load the Inquiry Tracker: {str(e)[:100]}")
-    cutoff = pd.Timestamp(today - timedelta(days=INQUIRY_SETTLE_DAYS))
-    asked = couples_asking(inquiry_df, year, cutoff)
-    asked_prev = couples_asking(inquiry_df, year - 1, pd.Timestamp(_years_back(cutoff.date(), 1)))
-    asked_since = couples_asking(inquiry_df, year, pd.Timestamp(today))["total"] - asked["total"]
+    # Couples asking: from the filed sales mail when the Mac job ran in the last
+    # few days (current to the day); otherwise from the tracker, counted to 60 days back.
+    mail_df, mail_run = pd.DataFrame(), None
+    try:
+        mail_df, mail_run = get_mail_inquiries()
+    except Exception:
+        pass
+    from_mail = mail_is_fresh(mail_run, today)
+    if from_mail:
+        cutoff = pd.Timestamp(today)
+        asked = mail_couples_asking(mail_df, year, cutoff)
+        asked_prev = mail_couples_asking(mail_df, year - 1, pd.Timestamp(_years_back(today, 1)))
+    else:
+        cutoff = pd.Timestamp(today - timedelta(days=INQUIRY_SETTLE_DAYS))
+        asked = couples_asking(inquiry_df, year, cutoff)
+        asked_prev = couples_asking(inquiry_df, year - 1, pd.Timestamp(_years_back(cutoff.date(), 1)))
+        asked_since = couples_asking(inquiry_df, year, pd.Timestamp(today))["total"] - asked["total"]
     turned = turnaways_as_of(inquiry_df, year, pd.Timestamp(today))
     turned_prev = turnaways_as_of(inquiry_df, year - 1, pd.Timestamp(_years_back(today, 1)))
 
@@ -1820,22 +1889,32 @@ def render_glance(year):
     with c2:
         st.metric(f"Couples who asked about {year} weddings", asked["total"],
                   delta=vs(asked["total"], asked_prev["total"]))
-        st.caption(
-            f"Asked by {cutoff:%b} {cutoff.day}, 90 days back: the tracker logs a couple when they "
-            f"decide, so the last 90 days are still filling in ({asked_since} logged so far)."
-        )
+        if from_mail:
+            st.caption(
+                f"Asked by today, from filed sales email (updated {mail_run:%b} {mail_run.day}). "
+                f"{asked['open']} still deciding. Compared with the same date a year earlier."
+            )
+        else:
+            stale = (f"Sales email count last updated {mail_run:%b} {mail_run.day}, too old to use. "
+                     if mail_run is not None else "")
+            st.caption(
+                f"{stale}Asked by {cutoff:%b} {cutoff.day}, {INQUIRY_SETTLE_DAYS} days back: the tracker logs a couple "
+                f"when they decide, so the last {INQUIRY_SETTLE_DAYS} days are still filling in "
+                f"({asked_since} logged so far)."
+            )
     with c3:
         if sats:
-            st.metric("Peak Saturdays with 1 spot or none", f"{sats['full'] + sats['one_spot']} of {sats['total']}")
+            st.metric("Peak Saturdays full", f"{sats['full']} of {sats['total']}")
             st.caption(
-                f"{sats['full']} full, {sats['one_spot']} down to one spot. "
+                f"{sats['one_spot']} more are down to one spot. "
                 "April to October, as the Matrix shows them today."
             )
     with c4:
         st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
         st.caption("Full, or we turned the date down. Compared with the same point a year earlier.")
 
-    st.markdown(f"**Who's asking:** couples who asked by {cutoff:%b} {cutoff.day}, by wedding day")
+    asked_by = "today" if from_mail else f"{cutoff:%b} {cutoff.day}"
+    st.markdown(f"**Who's asking:** couples who asked by {asked_by}, by wedding day")
     split = pd.DataFrame(
         [
             (label, asked[key], asked_prev[key], f"{asked[key] - asked_prev[key]:+d}")

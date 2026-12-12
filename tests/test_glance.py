@@ -15,6 +15,9 @@ from dashboard import (  # noqa: E402
     booked_as_of,
     booking_pace_series,
     couples_asking,
+    mail_couples_asking,
+    mail_inquiries_frame,
+    mail_is_fresh,
     peak_saturdays,
     sales_year,
     turnaways_as_of,
@@ -142,3 +145,45 @@ def test_peak_saturdays_counts_april_to_october_only():
 
 def test_peak_saturdays_empty_matrix():
     assert peak_saturdays([], 2027) == {"total": 31, "full": 0, "one_spot": 0}
+
+
+# -- couples asking, from the mail tab -----------------------------------------
+
+MAIL_VALUES = [
+    ["event_date", "asked_date", "kind", "status", "venue", "date_source", "key", "", "Last run", "2026-12-12 05:30:04"],
+    ["2027-05-01", "2026-12-02", "wedding", "decided", "Kohl", "text", "a"],       # Saturday, April-July
+    ["2027-06-18", "2026-11-01", "wedding", "open", "Nestldown", "subject/folder", "b"],  # Friday
+    ["2027-03-10", "2026-12-12", "wedding", "decided", "", "text", "c"],           # Wednesday, asked today
+    ["2027-08-07", "2026-12-13", "wedding", "decided", "", "text", "d"],           # asked after the cutoff
+    ["2027-07-10", "2026-10-01", "other", "decided", "", "text", "e"],             # a party
+    ["2026-05-02", "2025-12-01", "wedding", "decided", "", "text", "f"],           # last year's
+]
+
+
+def test_mail_frame_reads_rows_and_last_run():
+    df, last_run = mail_inquiries_frame(MAIL_VALUES)
+    assert len(df) == 6
+    assert last_run == pd.Timestamp("2026-12-12 05:30:04")
+    assert list(df.columns[:4]) == ["event_date", "asked_date", "kind", "status"]
+
+
+def test_mail_frame_empty_or_headerless():
+    assert mail_inquiries_frame([])[0].empty
+    assert mail_inquiries_frame([])[1] is None
+
+
+def test_mail_couples_asking_counts_weddings_by_cutoff_and_splits_days():
+    df, _ = mail_inquiries_frame(MAIL_VALUES)
+    got = mail_couples_asking(df, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {"total": 3, "saturday": 1, "fri_sun": 1, "other_days": 1, "april_july": 2, "open": 1}
+    assert mail_couples_asking(df, 2026, pd.Timestamp("2025-12-12"))["total"] == 1
+
+
+def test_mail_couples_asking_empty_frame():
+    assert mail_couples_asking(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))["total"] == 0
+
+
+def test_mail_is_fresh_within_three_days():
+    assert mail_is_fresh(pd.Timestamp("2026-12-09 05:30"), date(2026, 12, 12))
+    assert not mail_is_fresh(pd.Timestamp("2026-12-08 05:30"), date(2026, 12, 12))
+    assert not mail_is_fresh(None, date(2026, 12, 12))
