@@ -6,6 +6,7 @@ A read-only status board showing booking pace, lead metrics, and capacity.
 import re
 import time
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import gspread
 import pandas as pd
@@ -27,6 +28,16 @@ INQUIRY_TRACKER_SHEET_ID = "1ng-OytB9LJ8Fmfazju4cfFJRRa6bqfRIZA8GYEWhJRs"
 AVAILABILITY_MATRIX_SHEET_ID = "1lXwHECkQJy7h87L5oKbo0hDTpalDgKFTbBQJ4pIerFo"
 
 # FileMaker URL loaded from secrets (not in public repo)
+PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
+def now_pacific():
+    """Current Bay Area time, naive. Streamlit Cloud runs on UTC, so a bare
+    datetime.now() there turns "today" into tomorrow from 4 PM PST (5 PM PDT)
+    and tonight's events drop off Upcoming Events."""
+    return datetime.now(PACIFIC).replace(tzinfo=None)
+
+
 def get_filemaker_url():
     try:
         return st.secrets["filemaker"]["base_url"]
@@ -460,7 +471,7 @@ def get_upcoming_events(days_ahead=14):
     if not filemaker_url:
         return []  # Skip if FileMaker URL not configured
     
-    today = datetime.now()
+    today = now_pacific()
     events = []
     
     # Query FileMaker for multiple days using the multi-day endpoint
@@ -544,7 +555,7 @@ def calculate_booking_pace(df):
         found = ", ".join(df.columns[:10])
         return None, None, None, f"Year Comparison missing 'Day' column. Found: {found}"
 
-    today = datetime.now()
+    today = now_pacific()
 
     # Get current year and last year - check both string and int column names
     current_year = today.year
@@ -621,7 +632,7 @@ def calculate_booking_pace(df):
 
 def create_booking_pace_chart(df, days=30):
     """Create a line chart comparing booking pace YoY for the last N days."""
-    today = datetime.now()
+    today = now_pacific()
     current_year = today.year
     last_year = current_year - 1
     
@@ -731,7 +742,7 @@ def create_booking_pace_chart(df, days=30):
 
 def create_booking_pace_chart_ytd(df):
     """Create a YTD line chart comparing booking pace YoY (weekly data points)."""
-    today = datetime.now()
+    today = now_pacific()
     current_year = today.year
     last_year = current_year - 1
     
@@ -1875,7 +1886,7 @@ def main():
     )
     
     st.title("🎧 Big Fun DJ Operations")
-    st.caption(f"Last refreshed: {datetime.now().strftime('%B %d, %Y at %I:%M %p')}")
+    st.caption(f"Last refreshed: {now_pacific().strftime('%B %d, %Y at %I:%M %p')}")
     
     # Add refresh button
     if st.button("🔄 Refresh Data"):
@@ -1890,7 +1901,7 @@ def main():
                 st.download_button(
                     label="Inquiry Tracker (CSV)",
                     data=export_df.to_csv(index=False),
-                    file_name=f"inquiry-tracker-{datetime.now().strftime('%Y-%m-%d')}.csv",
+                    file_name=f"inquiry-tracker-{now_pacific().strftime('%Y-%m-%d')}.csv",
                     mime="text/csv",
                 )
             except Exception as e:
@@ -1901,7 +1912,7 @@ def main():
                 st.download_button(
                     label="Booking Pace YoY (CSV)",
                     data=export_yoy.to_csv(index=False),
-                    file_name=f"booking-pace-{datetime.now().strftime('%Y-%m-%d')}.csv",
+                    file_name=f"booking-pace-{now_pacific().strftime('%Y-%m-%d')}.csv",
                     mime="text/csv",
                 )
             except Exception as e:
