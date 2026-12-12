@@ -4,38 +4,30 @@ A read-only status board showing booking pace, lead metrics, and upcoming events
 
 ## What It Shows
 
-Sections are grouped Sales → Capacity → Venues → Operations.
+Two tabs.
 
-**Sales**
-- **Booking Pace**: current vs prior year comparison (YTD weekly + last-30-days daily charts)
-- **Inquiries Summary**: total, booked (with cancellation context), didn't book, full/turn-away, cold
-- **Conversion**: overall rate plus by lead source and by interaction level. One definition everywhere: capacity outcomes (Full / We turn down), cold ghosts (never confirmed receipt of the initial email), and venue handoffs (AAG-style, no client decision) are excluded
-- **Lead Time Analysis**: lead time and days-to-decision by outcome
-- **Conversion by Lead Time at Inquiry**: conversion + decision speed per lead-time bucket
-- **Decision Velocity by Lead Source**: how fast each source decides
-- **Decision Curves**: % still undecided at day N, overall and split by lead-time bucket (feeds stale-lead thresholds)
+**Sales year at a glance** (the year being sold: next year from September 1, else this year)
+- **Events booked**: against the same day one and two years earlier (Booking Snapshots, Year Ahead and Year Comparison tabs; the latest day with a number)
+- **Couples who asked**: wedding inquiries for the year, counted up to 90 days ago for both years, because the Inquiry Tracker logs a couple when they decide (measured 2026-12-12: 93-100% of a month's inquiries are logged within 90 days). Venue handoffs and non-wedding event types are left out. Split by Saturday, Friday or Sunday, Monday to Thursday, and April to July
+- **Peak Saturdays with 1 spot or none**: April to October, from the Matrix's NO SPOTS and 1 SPOT columns
+- **Couples turned away**: Full or We turn down, against the same point a year earlier
+- **Pace chart**: the year and the two before it, lined up by date
+- **Upcoming Events**: next 14 days from the FileMaker gig database
+- **Events Booked by DJ**: per-DJ counts from the Matrix
 
-**Capacity**
-- **Capacity Reality**: Full events split into True Capacity vs Artificial Cap, with declined-revenue estimate
+**Sales study** (`EVENT_YEAR`, 2026)
+- **Booking Pace**, **Inquiries Summary**, **Conversion** (capacity outcomes, cold ghosts and venue handoffs excluded), **Lead Time Analysis**, **Conversion by Lead Time at Inquiry**, **Decision Velocity by Lead Source**, **Decision Curves**, **Capacity Reality**, and **Events Booked by DJ** for that year
 
-**Venues** (requires Airtable PAT)
-- **Conversion by Venue Tier** and **by Recommended Status**
-- **Action lists**: research targets, outreach targets, growth-target activity
-
-**Operations**
-- **Upcoming Events**: next 14 days from FileMaker gig database
-- **Events Booked by DJ**: per-DJ assignment counts + true event count
-
-The event year is set once at the top of `dashboard.py` (`EVENT_YEAR`) — bump it each January.
+The venue-tier tables and action lists were removed 2026-12-12: they read the retired Airtable base.
 
 ## Data Sources
 
 | Source | What It Provides |
 |--------|------------------|
-| Booking Snapshots Sheet | YoY booking pace comparison |
+| Booking Snapshots Sheet | Booking pace by day (Year Ahead, Year Comparison) |
 | Inquiry Tracker Sheet | Lead metrics, conversion, lead time |
 | FileMaker Gig Database | Upcoming events with venue/DJ details |
-| Airtable Venues table | Venue tiers, recommended status, growth targets |
+| Availability Matrix Sheet | Per-DJ counts, NO SPOTS / 1 SPOT dates |
 
 ## Local Development
 

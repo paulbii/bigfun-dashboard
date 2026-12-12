@@ -5,7 +5,7 @@ A read-only status board showing booking pace, lead metrics, and capacity.
 
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import gspread
@@ -66,17 +66,6 @@ LEAD_TIME_BUCKETS = ["<3 mo", "3-6 mo", "6-12 mo", "12+ mo"]
 # performance, not how full the calendar is.
 CAPACITY_RESOLUTIONS = {"Full", "We turn down"}
 
-# Airtable Venues table (BIG FUN Disc Jockeys base). Field IDs are stable
-# across renames; field names aren't.
-AIRTABLE_BASE_ID = "appPMPQxGhQa6pWDz"
-AIRTABLE_VENUES_TABLE_ID = "tblHtQx3eq0EFrRAq"
-AIRTABLE_FIELD_NAME = "fldUtX1ExbnUCHBIu"
-AIRTABLE_FIELD_FORMER_NAMES = "fldGsvjPqCRrhEdm1"
-AIRTABLE_FIELD_TIER = "fldeseALwwueuZmcF"
-AIRTABLE_FIELD_GROWTH_TARGET = "fld0ocfdRuSXnxp3M"
-AIRTABLE_FIELD_RECOMMENDED_STATUS = "fld0JQJ2kvyySfKuD"
-AIRTABLE_FIELD_WEDDING_VENUE = "fldt3DrdaWBnrYFsQ"
-
 # =============================================================================
 # AUTHENTICATION
 # =============================================================================
@@ -121,63 +110,6 @@ def open_spreadsheet_with_retry(client, spreadsheet_id, max_attempts=3):
 # DATA FETCHING
 # =============================================================================
 
-def get_airtable_pat():
-    """Read the Airtable PAT. On Streamlit Cloud uses st.secrets; on local Mac
-    falls back to macOS Keychain (service `bigfun-airtable-pat`, account `paul`).
-    Add locally with: security add-generic-password -s bigfun-airtable-pat -a paul -w <PAT> -U"""
-    try:
-        return str(st.secrets["airtable_pat"]).strip()
-    except (KeyError, FileNotFoundError):
-        try:
-            import keyring
-            pat = keyring.get_password("bigfun-airtable-pat", "paul")
-            if pat:
-                return pat.strip()
-        except Exception:
-            pass
-        return ""
-
-
-@st.cache_data(ttl=3600)
-def get_venue_tiers_from_airtable():
-    """Fetch the Venues table and return a list of {name, former_names, tier,
-    growth_target, recommended_status} dicts. Returns [] if PAT isn't set."""
-    pat = get_airtable_pat()
-    if not pat:
-        return []
-
-    headers = {"Authorization": f"Bearer {pat}"}
-    url = f"https://api.airtable.com/v0/{AIRTABLE_BASE_ID}/{AIRTABLE_VENUES_TABLE_ID}"
-    params = {"pageSize": 100, "returnFieldsByFieldId": "true"}
-    out = []
-    while True:
-        r = requests.get(url, headers=headers, params=params, timeout=30)
-        r.raise_for_status()
-        data = r.json()
-        for rec in data.get("records", []):
-            f = rec.get("fields", {})
-            name = f.get(AIRTABLE_FIELD_NAME, "")
-            if not name:
-                continue
-            tier_raw = f.get(AIRTABLE_FIELD_TIER)
-            tier_str = tier_raw.get("name") if isinstance(tier_raw, dict) else (tier_raw or "")
-            rec_status = f.get(AIRTABLE_FIELD_RECOMMENDED_STATUS)
-            rec_status_str = rec_status.get("name") if isinstance(rec_status, dict) else (rec_status or "")
-            out.append({
-                "name": name,
-                "former_names": f.get(AIRTABLE_FIELD_FORMER_NAMES, "") or "",
-                "tier": tier_str,
-                "growth_target": bool(f.get(AIRTABLE_FIELD_GROWTH_TARGET, False)),
-                "recommended_status": rec_status_str,
-                "wedding_venue": bool(f.get(AIRTABLE_FIELD_WEDDING_VENUE, False)),
-            })
-        offset = data.get("offset")
-        if not offset:
-            break
-        params["offset"] = offset
-    return out
-
-
 @st.cache_data(ttl=3600)  # Cache for 1 hour
 def get_year_comparison_data():
     """Fetch YoY booking comparison from Booking Snapshots sheet."""
@@ -196,6 +128,176 @@ def get_year_comparison_data():
     # Create DataFrame with remaining rows
     df = pd.DataFrame(all_values[1:], columns=headers)
     return df
+
+
+@st.cache_data(ttl=3600)
+def get_year_ahead_data():
+    """Booking Snapshots 'Year Ahead' tab: events booked for year Y on each
+    calendar day of year Y-1 (one column per event year)."""
+    client = get_google_client()
+    sheet = open_spreadsheet_with_retry(client, BOOKING_SNAPSHOTS_SHEET_ID)
+    all_values = sheet.worksheet("Year Ahead").get_all_values()
+    if not all_values:
+        return pd.DataFrame()
+    return pd.DataFrame(all_values[1:], columns=all_values[0])
+
+
+@st.cache_data(ttl=3600)
+def get_matrix_values(year):
+    """All cells of one Availability Matrix year tab (header row first), or []."""
+    client = get_google_client()
+    sheet = open_spreadsheet_with_retry(client, AVAILABILITY_MATRIX_SHEET_ID)
+    try:
+        return sheet.worksheet(str(year)).get_all_values()
+    except Exception:
+        return []
+
+
+# =============================================================================
+# SALES-YEAR GLANCE (top of the page)
+# =============================================================================
+
+# Couples asking are counted up to this many days ago. The Inquiry Tracker gets
+# a row when a couple decides, not when they ask: measured 2026-12-12, about a
+# third of a month's inquiries are logged after that month ends, and 93-100%
+# within 90 days. Counting both years to the same 90-days-back point compares
+# like with like.
+INQUIRY_SETTLE_DAYS = 90
+
+PEAK_MONTHS = range(4, 11)  # April through October
+SPRING_MONTHS = range(4, 8)  # April through July (the 2026-11-30 marketing goal)
+
+
+def sales_year(today):
+    """The event year being sold: next year from September 1, else this year."""
+    return today.year + 1 if today.month >= 9 else today.year
+
+
+def _snapshot_value(tab, day, year):
+    """One cell of a Booking Snapshots summary tab ('Day' like 'Dec 11', one
+    column per event year). None when the row, column or value is missing."""
+    if tab is None or tab.empty or str(year) not in tab.columns or "Day" not in tab.columns:
+        return None
+    match = tab[tab["Day"].astype(str).str.strip() == day]
+    if match.empty:
+        return None
+    return _to_int(match.iloc[0][str(year)])
+
+
+def _to_int(raw):
+    try:
+        return int(float(str(raw).replace(",", "").strip()))
+    except ValueError:
+        return None
+
+
+def booked_as_of(year, as_of, year_ahead, year_comparison):
+    """Events booked for `year` as of the date `as_of`. The year before the
+    events comes from Year Ahead, the event year itself from Year Comparison."""
+    if as_of.year == year - 1:
+        tab = year_ahead
+    elif as_of.year == year:
+        tab = year_comparison
+    else:
+        return None
+    day = f"{as_of:%b} {as_of.day}"
+    value = _snapshot_value(tab, day, year)
+    if value is None and as_of.month == 2 and as_of.day == 29:
+        value = _snapshot_value(tab, "Feb 28", year)
+    return value
+
+
+def booking_pace_series(year, year_ahead, year_comparison, focus_year):
+    """[(date, booked)] for one event year across the year before it and the
+    year itself, shifted by whole years into `focus_year`'s calendar so several
+    event years can share one chart. Rows with no value are skipped."""
+    shift = focus_year - year
+    points = []
+    for tab, as_of_year in ((year_ahead, year - 1), (year_comparison, year)):
+        if tab is None or tab.empty or str(year) not in tab.columns:
+            continue
+        for _, row in tab.iterrows():
+            value = _to_int(row[str(year)])
+            if value is None:
+                continue
+            try:
+                d = datetime.strptime(f"{row['Day']} {as_of_year + shift}", "%b %d %Y").date()
+            except ValueError:
+                continue  # Feb 29 outside a leap year
+            points.append((d, value))
+    return sorted(points)
+
+
+def _wedding_inquiries(df, year):
+    """Inquiry rows for `year` events that count as a couple asking: venue
+    handoffs and rows typed as something other than a wedding are left out.
+    Adds parsed _event and _inquiry columns."""
+    if df is None or df.empty:
+        return pd.DataFrame()
+    out = df.copy()
+    out["_event"] = out["Event Date"].apply(_parse_event_date)
+    out["_inquiry"] = pd.to_datetime(out["Inquiry Date"], errors="coerce")
+    event_type = out.get("Event Type", pd.Series("", index=out.index)).fillna("").astype(str).str.strip()
+    keep = (
+        (out["_event"].dt.year == year)
+        & out["_inquiry"].notna()
+        & event_type.isin(["", "Wedding"])
+        & ~out.apply(_is_aag_handoff, axis=1)
+    )
+    return out[keep]
+
+
+def couples_asking(df, year, cutoff):
+    """Couples who had asked about a `year` wedding by `cutoff` (Inquiry Date),
+    split by the event's day of week and by April-July."""
+    rows = _wedding_inquiries(df, year)
+    if not rows.empty:
+        rows = rows[rows["_inquiry"] <= cutoff]
+    if rows.empty:
+        return {"total": 0, "saturday": 0, "fri_sun": 0, "other_days": 0, "april_july": 0}
+    weekday = rows["_event"].dt.day_of_week
+    return {
+        "total": len(rows),
+        "saturday": int((weekday == 5).sum()),
+        "fri_sun": int(weekday.isin([4, 6]).sum()),
+        "other_days": int(weekday.isin([0, 1, 2, 3]).sum()),
+        "april_july": int(rows["_event"].dt.month.isin(SPRING_MONTHS).sum()),
+    }
+
+
+def turnaways_as_of(df, year, cutoff):
+    """`year` weddings we turned away (Full or We turn down) among couples who
+    asked by `cutoff`."""
+    rows = _wedding_inquiries(df, year)
+    if rows.empty:
+        return 0
+    rows = rows[rows["_inquiry"] <= cutoff]
+    return int(rows["Resolution"].astype(str).str.strip().isin(CAPACITY_RESOLUTIONS).sum())
+
+
+def peak_saturdays(matrix_values, year):
+    """Peak Saturdays (April-October) in a Matrix year tab: how many, how many
+    show NO SPOTS, how many show 1 SPOT. A Saturday missing from the tab is open."""
+    first = date(year, 4, 1)
+    total = sum(
+        1 for n in range((date(year, 10, 31) - first).days + 1)
+        if (first + timedelta(days=n)).weekday() == 5
+    )
+    full = one_spot = 0
+    if matrix_values:
+        header = [h.strip().upper() for h in matrix_values[0]]
+        no_col = header.index("NO SPOTS") if "NO SPOTS" in header else None
+        one_col = header.index("1 SPOT") if "1 SPOT" in header else None
+        for row in matrix_values[1:]:
+            m = re.match(r"\s*Sat\s+(\d{1,2})/(\d{1,2})", row[0] if row else "")
+            if not m or int(m.group(1)) not in PEAK_MONTHS:
+                continue
+            cell = lambda c: str(row[c]).upper() if c is not None and c < len(row) else ""
+            if "NO SPOTS" in cell(no_col):
+                full += 1
+            elif "SPOT" in cell(one_col):
+                one_spot += 1
+    return {"total": total, "full": full, "one_spot": one_spot}
 
 
 def dedupe_inquiries(df):
@@ -1348,256 +1450,6 @@ def calculate_survival_curve_by_lead_time(df, event_year=EVENT_YEAR, max_days=12
     return curves
 
 
-def normalize_venue_name(name):
-    """Normalize a venue name for lookup: strip trailing parens, lowercase,
-    remove punctuation, collapse whitespace. Matches the Inquiry Tracker's
-    free-text 'Venue (if known)' to Airtable's canonical names + Former Names."""
-    if not name:
-        return ""
-    s = str(name).strip()
-    while True:
-        new_s = re.sub(r"\s*\([^()]*\)\s*$", "", s).strip()
-        if new_s == s or not new_s:
-            break
-        s = new_s
-    s = re.sub(r"[^\w\s]", " ", s.lower())
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def build_venue_tier_lookup(venues):
-    """Build a normalized-name → venue-info dict from Airtable rows.
-
-    Indexes both the canonical Name and every Former Name. Earlier-listed
-    entries win on collision, so the canonical name is registered first.
-    """
-    lookup = {}
-    for v in venues or []:
-        info = {
-            "canonical_name": v["name"],
-            "tier": v.get("tier", ""),
-            "growth_target": bool(v.get("growth_target", False)),
-            "recommended_status": v.get("recommended_status", "") or "Unknown",
-            "wedding_venue": bool(v.get("wedding_venue", True)),
-        }
-        key = normalize_venue_name(v["name"])
-        if key and key not in lookup:
-            lookup[key] = info
-        former = v.get("former_names", "") or ""
-        for line in former.splitlines():
-            fkey = normalize_venue_name(line)
-            if fkey and fkey not in lookup:
-                lookup[fkey] = info
-    return lookup
-
-
-def venue_to_tier_info(name, lookup, default_tier="Tier 4"):
-    """Look up tier metadata for an inquiry's venue name. Returns None for
-    blank inputs (so callers can exclude them from analysis); returns a default
-    Tier 4 record for non-blank but unmatched names."""
-    if not name or not str(name).strip():
-        return None
-    info = lookup.get(normalize_venue_name(name))
-    if info:
-        return info
-    return {
-        "canonical_name": str(name).strip(),
-        "tier": default_tier,
-        "growth_target": False,
-        "recommended_status": "Unknown",
-        "wedding_venue": True,
-    }
-
-
-def calculate_metrics_by_tier(df, tier_lookup, event_year=EVENT_YEAR):
-    """Conversion + decision velocity per tier. Tier 3 and Tier 4 are rolled
-    into 'Tier 3+' to keep sample sizes meaningful. Inquiries at non-wedding
-    venues (Wedding Venue? unchecked) are excluded so wedding-pipeline numbers
-    aren't diluted by school events, single-org recurring bookings, etc."""
-    rows = []
-    for _, row in df.iterrows():
-        if _is_aag_handoff(row) or _is_cold_ghost(row):
-            continue
-        if not _is_year(row.get("Event Date", ""), event_year):
-            continue
-        inquiry_dt = pd.to_datetime(row.get("Inquiry Date"), errors="coerce")
-        decision_dt = pd.to_datetime(row.get("Decision Date"), errors="coerce")
-        if pd.isna(inquiry_dt) or pd.isna(decision_dt):
-            continue
-        info = venue_to_tier_info(row.get("Venue (if known)", ""), tier_lookup)
-        if info is None or not info.get("wedding_venue", True):
-            continue
-        event_dt = _parse_event_date(row.get("Event Date", ""))
-        rows.append({
-            "tier": info["tier"],
-            "resolution": str(row.get("Resolution", "")).strip(),
-            "decision_days": (decision_dt - inquiry_dt).days,
-            "lead_days": (event_dt - inquiry_dt).days if pd.notna(event_dt) else None,
-        })
-
-    if not rows:
-        return {}
-
-    tdf = pd.DataFrame(rows)
-    out = {}
-    # Roll Tier 3 + Tier 4 together; cells get thin otherwise.
-    tdf["tier_group"] = tdf["tier"].replace({"Tier 3": "Tier 3+", "Tier 4": "Tier 3+"})
-    for group_name in ["Tier 1", "Tier 2", "Tier 3+"]:
-        sub = tdf[tdf["tier_group"] == group_name]
-        if sub.empty:
-            continue
-        eligible = sub[~sub["resolution"].isin(CAPACITY_RESOLUTIONS)]
-        booked = int((sub["resolution"] == "Booked").sum())
-        denom = len(eligible)
-        decisions = sub["decision_days"].dropna()
-        leads = sub["lead_days"].dropna()
-        out[group_name] = {
-            "count": len(sub),
-            "eligible": denom,
-            "booked": booked,
-            "conversion_rate": (booked / denom * 100) if denom > 0 else 0.0,
-            "median_days_to_decision": float(decisions.median()) if len(decisions) > 0 else 0.0,
-            "median_lead_days": float(leads.median()) if len(leads) > 0 else 0.0,
-        }
-    return out
-
-
-def calculate_metrics_by_recommended_status(df, tier_lookup, event_year=EVENT_YEAR):
-    """Conversion sliced by Airtable's Recommended Status (5-value enum).
-    Excludes inquiries at non-wedding venues so the slicing reflects the
-    wedding sales pipeline only."""
-    rows = []
-    for _, row in df.iterrows():
-        if _is_aag_handoff(row) or _is_cold_ghost(row):
-            continue
-        if not _is_year(row.get("Event Date", ""), event_year):
-            continue
-        info = venue_to_tier_info(row.get("Venue (if known)", ""), tier_lookup)
-        if info is None or not info.get("wedding_venue", True):
-            continue
-        rows.append({
-            "status": info["recommended_status"] or "Unknown",
-            "resolution": str(row.get("Resolution", "")).strip(),
-        })
-
-    if not rows:
-        return {}
-
-    sdf = pd.DataFrame(rows)
-    out = {}
-    for status, sub in sdf.groupby("status"):
-        eligible = sub[~sub["resolution"].isin(CAPACITY_RESOLUTIONS)]
-        booked = int((sub["resolution"] == "Booked").sum())
-        denom = len(eligible)
-        out[status] = {
-            "count": len(sub),
-            "eligible": denom,
-            "booked": booked,
-            "conversion_rate": (booked / denom * 100) if denom > 0 else 0.0,
-        }
-    return out
-
-
-def find_research_targets(venues, tier_lookup, df, event_year=EVENT_YEAR):
-    """Tier 1/2 venues whose Recommended Status is Unknown — meaning we don't
-    know whether we're on their preferred list. For each, count EVENT_YEAR
-    inquiries so the operator can prioritize venues sending us business."""
-    inquiry_counts = {}
-    for _, row in df.iterrows():
-        if _is_aag_handoff(row):
-            continue
-        if not _is_year(row.get("Event Date", ""), event_year):
-            continue
-        info = venue_to_tier_info(row.get("Venue (if known)", ""), tier_lookup)
-        if info is None:
-            continue
-        inquiry_counts[info["canonical_name"]] = inquiry_counts.get(info["canonical_name"], 0) + 1
-
-    targets = []
-    for v in venues or []:
-        if not v.get("wedding_venue", True):
-            continue
-        if v.get("tier") not in ("Tier 1", "Tier 2"):
-            continue
-        status = (v.get("recommended_status") or "Unknown")
-        if status != "Unknown":
-            continue
-        targets.append({
-            "name": v["name"],
-            "tier": v["tier"],
-            "inquiries_this_year": inquiry_counts.get(v["name"], 0),
-        })
-    targets.sort(key=lambda r: (-r["inquiries_this_year"], r["tier"], r["name"]))
-    return targets
-
-
-def find_outreach_targets(venues, tier_lookup, df, event_year=EVENT_YEAR):
-    """Growth-target venues we know we're not on the preferred list for —
-    confirmed outreach candidates."""
-    inquiry_counts = {}
-    for _, row in df.iterrows():
-        if _is_aag_handoff(row):
-            continue
-        if not _is_year(row.get("Event Date", ""), event_year):
-            continue
-        info = venue_to_tier_info(row.get("Venue (if known)", ""), tier_lookup)
-        if info is None:
-            continue
-        inquiry_counts[info["canonical_name"]] = inquiry_counts.get(info["canonical_name"], 0) + 1
-
-    NEGATIVE_STATUSES = {"Unlikely", "No, with hard evidence"}
-    targets = []
-    for v in venues or []:
-        if not v.get("wedding_venue", True):
-            continue
-        if not v.get("growth_target"):
-            continue
-        if v.get("recommended_status") not in NEGATIVE_STATUSES:
-            continue
-        targets.append({
-            "name": v["name"],
-            "tier": v.get("tier", ""),
-            "recommended_status": v["recommended_status"],
-            "inquiries_this_year": inquiry_counts.get(v["name"], 0),
-        })
-    targets.sort(key=lambda r: (-r["inquiries_this_year"], r["tier"], r["name"]))
-    return targets
-
-
-def calculate_growth_target_activity(venues, tier_lookup, df, event_year=EVENT_YEAR):
-    """For each Growth Target venue, count EVENT_YEAR inquiries and how many booked.
-    Lets Paul see whether his investment in those venues is showing up."""
-    counts = {}
-    for _, row in df.iterrows():
-        if _is_aag_handoff(row):
-            continue
-        if not _is_year(row.get("Event Date", ""), event_year):
-            continue
-        info = venue_to_tier_info(row.get("Venue (if known)", ""), tier_lookup)
-        if info is None:
-            continue
-        d = counts.setdefault(info["canonical_name"], {"inquiries": 0, "booked": 0})
-        d["inquiries"] += 1
-        if str(row.get("Resolution", "")).strip() == "Booked":
-            d["booked"] += 1
-
-    out = []
-    for v in venues or []:
-        if not v.get("wedding_venue", True):
-            continue
-        if not v.get("growth_target"):
-            continue
-        c = counts.get(v["name"], {"inquiries": 0, "booked": 0})
-        out.append({
-            "name": v["name"],
-            "tier": v.get("tier", ""),
-            "recommended_status": v.get("recommended_status", "") or "Unknown",
-            "inquiries": c["inquiries"],
-            "booked": c["booked"],
-        })
-    out.sort(key=lambda r: (-r["inquiries"], -r["booked"], r["tier"], r["name"]))
-    return out
-
-
 # Capacity-status values from the Inquiry Tracker form. Encoded here so the
 # transform doesn't need to query the form's allowed-value list at runtime.
 FULL_REASON_TRUE_CAPACITY = "True Capacity"
@@ -1878,58 +1730,133 @@ def get_dj_initials(dj_name):
 # DASHBOARD UI
 # =============================================================================
 
-def main():
-    st.set_page_config(
-        page_title="Big Fun DJ Operations",
-        page_icon="🎧",
-        layout="wide",
+def _years_back(d, n):
+    """The same calendar day n years earlier (Feb 29 becomes Feb 28)."""
+    try:
+        return d.replace(year=d.year - n)
+    except ValueError:
+        return d.replace(year=d.year - n, day=28)
+
+
+def create_sales_year_pace_chart(year, year_ahead, year_comparison):
+    """Events booked for `year` and the two years before it, by date, with the
+    earlier years shifted to line up on `year`'s calendar."""
+    styles = {
+        year: dict(color="#00D4AA", width=3),
+        year - 1: dict(color="#888888", width=2, dash="dot"),
+        year - 2: dict(color="#BBBBBB", width=1.5, dash="dot"),
+    }
+    fig = go.Figure()
+    for y, line in styles.items():
+        points = booking_pace_series(y, year_ahead, year_comparison, focus_year=year)
+        if not points:
+            continue
+        xs, ys = zip(*points)
+        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", name=str(y), line=line,
+                                 hovertemplate=f"{y}: %{{y}} booked<extra></extra>"))
+    if not fig.data:
+        return None
+    fig.update_layout(
+        height=280,
+        margin=dict(l=0, r=0, t=10, b=0),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        hovermode="x unified",
+        xaxis=dict(tickformat="%b '%y", dtick="M2", showgrid=False),
+        yaxis=dict(title="Events booked", gridcolor="rgba(128,128,128,0.2)"),
     )
-    
-    st.title("🎧 Big Fun DJ Operations")
-    st.caption(f"Last refreshed: {now_pacific().strftime('%B %d, %Y at %I:%M %p')}")
-    
-    # Add refresh button
-    if st.button("🔄 Refresh Data"):
-        st.cache_data.clear()
-        st.rerun()
+    return fig
 
-    with st.expander("⬇️ Export Data"):
-        export_col1, export_col2 = st.columns(2)
-        with export_col1:
-            try:
-                export_df = get_inquiry_tracker_data()
-                st.download_button(
-                    label="Inquiry Tracker (CSV)",
-                    data=export_df.to_csv(index=False),
-                    file_name=f"inquiry-tracker-{now_pacific().strftime('%Y-%m-%d')}.csv",
-                    mime="text/csv",
-                )
-            except Exception as e:
-                st.error(f"Could not load inquiry data: {str(e)[:80]}")
-        with export_col2:
-            try:
-                export_yoy = get_year_comparison_data()
-                st.download_button(
-                    label="Booking Pace YoY (CSV)",
-                    data=export_yoy.to_csv(index=False),
-                    file_name=f"booking-pace-{now_pacific().strftime('%Y-%m-%d')}.csv",
-                    mime="text/csv",
-                )
-            except Exception as e:
-                st.error(f"Could not load booking data: {str(e)[:80]}")
 
-    st.divider()
-    
-    # ==========================================================================
-    # TODAY — glance and go
-    # ==========================================================================
+def render_glance(year):
+    """How the sales year is going, against the same point in earlier years."""
+    today = now_pacific().date()
 
-    st.header("📌 Today")
+    ya = yc = None
+    try:
+        ya = get_year_ahead_data()
+        yc = get_year_comparison_data()
+    except Exception as e:
+        st.warning(f"Could not load Booking Snapshots: {str(e)[:100]}")
 
-    # ==========================================================================
-    # TODAY: Upcoming Events
-    # ==========================================================================
-    
+    # Booking Snapshots fills in once a day; use the latest day that has a number.
+    as_of, booked = today, None
+    for back in range(8):
+        as_of = today - timedelta(days=back)
+        booked = booked_as_of(year, as_of, ya, yc)
+        if booked is not None:
+            break
+    prev = booked_as_of(year - 1, _years_back(as_of, 1), ya, yc)
+    prev2 = booked_as_of(year - 2, _years_back(as_of, 2), ya, yc)
+
+    inquiry_df = None
+    try:
+        inquiry_df = get_inquiry_tracker_data()
+    except Exception as e:
+        st.warning(f"Could not load the Inquiry Tracker: {str(e)[:100]}")
+    cutoff = pd.Timestamp(today - timedelta(days=INQUIRY_SETTLE_DAYS))
+    asked = couples_asking(inquiry_df, year, cutoff)
+    asked_prev = couples_asking(inquiry_df, year - 1, pd.Timestamp(_years_back(cutoff.date(), 1)))
+    asked_since = couples_asking(inquiry_df, year, pd.Timestamp(today))["total"] - asked["total"]
+    turned = turnaways_as_of(inquiry_df, year, pd.Timestamp(today))
+    turned_prev = turnaways_as_of(inquiry_df, year - 1, pd.Timestamp(_years_back(today, 1)))
+
+    sats = None
+    try:
+        sats = peak_saturdays(get_matrix_values(year), year)
+    except Exception as e:
+        st.warning(f"Could not load the Availability Matrix: {str(e)[:100]}")
+
+    def vs(now, then):
+        return f"{now - then:+d} vs {year - 1}" if now is not None and then is not None else None
+
+    c1, c2, c3, c4 = st.columns(4)
+    with c1:
+        st.metric(f"{year} events booked", booked if booked is not None else "–", delta=vs(booked, prev))
+        parts = [f"{year - 1} at this point: {prev}" if prev is not None else None,
+                 f"{year - 2}: {prev2}" if prev2 is not None else None]
+        st.caption(" · ".join(p for p in parts if p) + f" (as of {as_of:%b} {as_of.day})")
+    with c2:
+        st.metric(f"Couples who asked about {year} weddings", asked["total"],
+                  delta=vs(asked["total"], asked_prev["total"]))
+        st.caption(
+            f"Asked by {cutoff:%b} {cutoff.day}, 90 days back: the tracker logs a couple when they "
+            f"decide, so the last 90 days are still filling in ({asked_since} logged so far)."
+        )
+    with c3:
+        if sats:
+            st.metric("Peak Saturdays with 1 spot or none", f"{sats['full'] + sats['one_spot']} of {sats['total']}")
+            st.caption(
+                f"{sats['full']} full, {sats['one_spot']} down to one spot. "
+                "April to October, as the Matrix shows them today."
+            )
+    with c4:
+        st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
+        st.caption("Full, or we turned the date down. Compared with the same point a year earlier.")
+
+    st.markdown(f"**Who's asking:** couples who asked by {cutoff:%b} {cutoff.day}, by wedding day")
+    split = pd.DataFrame(
+        [
+            (label, asked[key], asked_prev[key], f"{asked[key] - asked_prev[key]:+d}")
+            for label, key in [
+                ("Saturdays", "saturday"),
+                ("Fridays and Sundays", "fri_sun"),
+                ("Monday to Thursday", "other_days"),
+                ("April to July, any day", "april_july"),
+            ]
+        ],
+        columns=["", str(year), f"{year - 1} at this point", "Change"],
+    ).set_index("")
+    st.table(split)
+
+    chart = create_sales_year_pace_chart(year, ya, yc)
+    if chart:
+        st.markdown(f"**Events booked for {year}, against the two years before** (earlier years lined up by date)")
+        st.plotly_chart(chart, use_container_width=True)
+
+
+def render_upcoming_events():
     st.subheader("📅 Upcoming Events (Next 14 Days)")
     
     try:
@@ -1963,24 +1890,63 @@ def main():
                         dj = event.get("assigned_dj", "TBA")
                         initials = get_dj_initials(dj)
                         venue = event.get("venue_name", "Unknown venue")
-                        # Truncate venue name
-                        if len(venue) > 20:
-                            venue = venue[:17] + "..."
-
                         label = f"[{initials}] {venue}"
                         if is_setup_event(event):
                             label += " (Setup)"
-                        st.text(label)
+                        st.markdown(label)
                     st.text("")  # Spacer
         else:
             st.info("No upcoming events found")
     except Exception as e:
         st.error(f"Could not load upcoming events: {e}")
-    
-    st.divider()
-    
 
+
+def render_dj_counts(year, show_total=True):
+    """Per-DJ counts from the Matrix; with show_total, the Gig DB event count above them."""
+    st.subheader(f"🎧 Events Booked by DJ ({year})")
     
+    try:
+        dj_counts = get_dj_booking_counts(year)
+        
+        if dj_counts:
+            # Separate TBA from assigned DJs
+            tba_count = dj_counts.pop("TBA", 0)
+            assigned_total = sum(dj_counts.values())
+
+            # True event count from the gig db (one record = one event, so a
+            # co-DJ event counts once), excluding setups. Distinct from the
+            # per-DJ tallies below, which are assignments and sum higher whenever
+            # an event has more than one DJ.
+            events, setups = get_event_count(year) if show_total else (None, 0)
+            if events is not None:
+                ev_label = f"Events ({year}){f' — {setups} setup(s) excluded' if setups else ''}"
+                st.metric(ev_label, events)
+
+            # Sort assigned DJs by count descending
+            sorted_djs = sorted(dj_counts.items(), key=lambda x: -x[1])
+            cols = st.columns(len(sorted_djs))
+            for idx, (dj_name, count) in enumerate(sorted_djs):
+                with cols[idx]:
+                    st.metric(label=dj_name, value=count)
+
+            if events is not None:
+                st.caption(
+                    f"Per-DJ numbers are assignments (a co-DJ event is credited to both DJs): "
+                    f"{assigned_total} assignments across {events} events. "
+                    f"Unassigned (TBA): {tba_count}."
+                )
+            else:
+                st.caption(
+                    f"From the Matrix. A co-DJ event counts for both DJs. Unassigned (TBA): {tba_count}."
+                )
+        else:
+            st.info("No booking data available")
+    except Exception as e:
+        st.error(f"Could not load DJ bookings: {str(e)[:100]}")
+
+
+def render_study():
+    """The 2026 sales study: pace, inquiries, conversion, decision curves, capacity."""
     # Pre-calculate metrics for use across sections
     inquiry_df = None
     metrics = {}
@@ -2088,51 +2054,9 @@ def main():
     
     st.divider()
     
-    # ==========================================================================
-    # TODAY: DJ Bookings by Person
-    # ==========================================================================
-    
-    st.subheader(f"🎧 Events Booked by DJ ({EVENT_YEAR})")
-    
-    try:
-        dj_counts = get_dj_booking_counts(EVENT_YEAR)
-        
-        if dj_counts:
-            # Separate TBA from assigned DJs
-            tba_count = dj_counts.pop("TBA", 0)
-            assigned_total = sum(dj_counts.values())
+    render_dj_counts(EVENT_YEAR)
 
-            # True event count from the gig db (one record = one event, so a
-            # co-DJ event counts once), excluding setups. Distinct from the
-            # per-DJ tallies below, which are assignments and sum higher whenever
-            # an event has more than one DJ.
-            events, setups = get_event_count(EVENT_YEAR)
-            if events is not None:
-                ev_label = f"Events ({EVENT_YEAR}){f' — {setups} setup(s) excluded' if setups else ''}"
-                st.metric(ev_label, events)
-
-            # Sort assigned DJs by count descending
-            sorted_djs = sorted(dj_counts.items(), key=lambda x: -x[1])
-            cols = st.columns(len(sorted_djs))
-            for idx, (dj_name, count) in enumerate(sorted_djs):
-                with cols[idx]:
-                    st.metric(label=dj_name, value=count)
-
-            if events is not None:
-                st.caption(
-                    f"Per-DJ numbers are assignments (a co-DJ event is credited to both DJs): "
-                    f"{assigned_total} assignments across {events} events. "
-                    f"Unassigned (TBA): {tba_count}."
-                )
-            else:
-                st.caption(f"DJ assignments: {assigned_total} • Unassigned (TBA): {tba_count}")
-        else:
-            st.info("No booking data available")
-    except Exception as e:
-        st.error(f"Could not load DJ bookings: {str(e)[:100]}")
-    
     st.divider()
-    
 
     # ==========================================================================
     # WATCH — trends reviewed weekly
@@ -2483,192 +2407,59 @@ def main():
     else:
         st.info(f"No {EVENT_YEAR} Full events to analyze yet")
 
-    # ==========================================================================
-    # REFERENCE: venue tier slicing + action lists (reads Airtable Venues table)
-    # ==========================================================================
 
-    venues = []
-    tier_lookup = {}
-    try:
-        venues = get_venue_tiers_from_airtable()
-        tier_lookup = build_venue_tier_lookup(venues)
-    except Exception as e:
-        st.caption(f"Could not load venue tiers from Airtable: {str(e)[:120]}")
+def main():
+    st.set_page_config(
+        page_title="Big Fun DJ Operations",
+        page_icon="🎧",
+        layout="wide",
+    )
+    
+    st.title("🎧 Big Fun DJ Operations")
+    st.caption(f"Last refreshed: {now_pacific().strftime('%B %d, %Y at %I:%M %p')}")
+    
+    # Add refresh button
+    if st.button("🔄 Refresh Data"):
+        st.cache_data.clear()
+        st.rerun()
 
-    if venues and inquiry_df is not None and not inquiry_df.empty:
-        st.divider()
-        st.subheader(f"🏛️ Conversion by Venue Tier ({EVENT_YEAR})")
-        excluded_count = sum(1 for v in venues if not v.get("wedding_venue", True))
-        if excluded_count > 0:
-            st.caption(
-                f"Slices conversion and decision velocity by venue tier "
-                f"(see venue-tier-framework.md). Tier 3 and Tier 4 rolled together "
-                f"for sample-size discipline. **{excluded_count} non-wedding venues** "
-                "(schools, single-org recurring, etc.) excluded from wedding-pipeline analytics."
-            )
-        else:
-            st.caption(
-                "Slices conversion and decision velocity by venue tier "
-                "(see venue-tier-framework.md). Tier 3 and Tier 4 rolled together "
-                "for sample-size discipline."
-            )
-        try:
-            tier_metrics = calculate_metrics_by_tier(inquiry_df, tier_lookup)
-        except Exception as e:
-            tier_metrics = {}
-            st.caption(f"Tier calc failed: {str(e)[:100]}")
-        if tier_metrics:
-            tier_rows = []
-            for group in ["Tier 1", "Tier 2", "Tier 3+"]:
-                if group not in tier_metrics:
-                    continue
-                m = tier_metrics[group]
-                tier_rows.append({
-                    "Tier": group,
-                    "Conversion": f"{m['conversion_rate']:.0f}%",
-                    "Median days to decision": f"{m['median_days_to_decision']:.0f}",
-                    "Median lead time (days)": f"{m['median_lead_days']:.0f}",
-                    "Booked / Eligible": f"{m['booked']}/{m['eligible']}",
-                    "Total inquiries": m["count"],
-                })
-            st.dataframe(pd.DataFrame(tier_rows), hide_index=True, use_container_width=True)
-        else:
-            st.info(f"No tier-classifiable inquiries for {EVENT_YEAR} yet")
-
-        # REFERENCE: Conversion by Recommended Status
-        st.divider()
-        st.subheader(f"🤝 Conversion by Recommended Status ({EVENT_YEAR})")
-        st.caption(
-            "How conversion varies based on whether BIG FUN is on the venue's "
-            "preferred-vendor list. Hypothesis: 'Yes, with hard evidence' should "
-            "outperform 'No, with hard evidence'. Empty rows mean no inquiries "
-            "from venues in that status."
-        )
-        try:
-            status_metrics = calculate_metrics_by_recommended_status(inquiry_df, tier_lookup)
-        except Exception as e:
-            status_metrics = {}
-            st.caption(f"Status calc failed: {str(e)[:100]}")
-        if status_metrics:
-            STATUS_ORDER = [
-                "Yes, with hard evidence",
-                "Yes/Likely, with no hard evidence",
-                "Unknown",
-                "Unlikely",
-                "No, with hard evidence",
-            ]
-            status_rows = []
-            seen = set()
-            for s in STATUS_ORDER:
-                if s in status_metrics:
-                    m = status_metrics[s]
-                    status_rows.append({
-                        "Recommended Status": s,
-                        "Conversion": f"{m['conversion_rate']:.0f}%",
-                        "Booked / Eligible": f"{m['booked']}/{m['eligible']}",
-                        "Total inquiries": m["count"],
-                    })
-                    seen.add(s)
-            # Surface anything we didn't expect (defensive)
-            for s, m in status_metrics.items():
-                if s in seen:
-                    continue
-                status_rows.append({
-                    "Recommended Status": s or "(blank)",
-                    "Conversion": f"{m['conversion_rate']:.0f}%",
-                    "Booked / Eligible": f"{m['booked']}/{m['eligible']}",
-                    "Total inquiries": m["count"],
-                })
-            st.dataframe(pd.DataFrame(status_rows), hide_index=True, use_container_width=True)
-        else:
-            st.info(f"No status-classifiable inquiries for {EVENT_YEAR} yet")
-
-        # ACTION: Action lists — Research / Outreach / Growth Targets
-        st.divider()
-        st.subheader("🎯 Action lists")
-        action_col1, action_col2 = st.columns(2)
-
-        with action_col1:
-            st.markdown("**🔍 Research Targets**")
-            st.caption(
-                f"Tier 1/2 venues where we don't know whether we're on their preferred list. "
-                f"Sorted by {EVENT_YEAR} inquiry volume — chase the ones sending us business first."
-            )
+    with st.expander("⬇️ Export Data"):
+        export_col1, export_col2 = st.columns(2)
+        with export_col1:
             try:
-                research = find_research_targets(venues, tier_lookup, inquiry_df)
+                export_df = get_inquiry_tracker_data()
+                st.download_button(
+                    label="Inquiry Tracker (CSV)",
+                    data=export_df.to_csv(index=False),
+                    file_name=f"inquiry-tracker-{now_pacific().strftime('%Y-%m-%d')}.csv",
+                    mime="text/csv",
+                )
             except Exception as e:
-                research = []
-                st.caption(f"Research-targets calc failed: {str(e)[:100]}")
-            if research:
-                research_rows = [
-                    {
-                        "Venue": t["name"][:40],
-                        "Tier": t["tier"],
-                        f"Inquiries ({EVENT_YEAR})": t["inquiries_this_year"],
-                    }
-                    for t in research
-                ]
-                st.dataframe(pd.DataFrame(research_rows), hide_index=True, use_container_width=True)
-            else:
-                st.info("All Tier 1/2 venues have a known preferred-list status")
-
-        with action_col2:
-            st.markdown("**📤 Outreach Targets**")
-            st.caption(
-                "Growth-target venues we've confirmed we're not on the preferred list for. "
-                "Highest-priority outreach — declared intent + known gap."
-            )
+                st.error(f"Could not load inquiry data: {str(e)[:80]}")
+        with export_col2:
             try:
-                outreach = find_outreach_targets(venues, tier_lookup, inquiry_df)
+                export_yoy = get_year_comparison_data()
+                st.download_button(
+                    label="Booking Pace YoY (CSV)",
+                    data=export_yoy.to_csv(index=False),
+                    file_name=f"booking-pace-{now_pacific().strftime('%Y-%m-%d')}.csv",
+                    mime="text/csv",
+                )
             except Exception as e:
-                outreach = []
-                st.caption(f"Outreach-targets calc failed: {str(e)[:100]}")
-            if outreach:
-                outreach_rows = [
-                    {
-                        "Venue": t["name"][:35],
-                        "Tier": t["tier"],
-                        "Status": t["recommended_status"],
-                        f"Inquiries ({EVENT_YEAR})": t["inquiries_this_year"],
-                    }
-                    for t in outreach
-                ]
-                st.dataframe(pd.DataFrame(outreach_rows), hide_index=True, use_container_width=True)
-            else:
-                st.info("No outreach targets — fill in Recommended Status for growth-target venues")
+                st.error(f"Could not load booking data: {str(e)[:80]}")
 
-        # Growth Target activity (full width)
-        st.markdown("**🌱 Growth Target Activity**")
-        st.caption(
-            "Recent inquiry and booking counts for every venue you've flagged as a growth target. "
-            "If a flagged venue isn't generating inquiries over time, the bet isn't paying off."
-        )
-        try:
-            gt_activity = calculate_growth_target_activity(venues, tier_lookup, inquiry_df)
-        except Exception as e:
-            gt_activity = []
-            st.caption(f"Growth-target calc failed: {str(e)[:100]}")
-        if gt_activity:
-            gt_rows = [
-                {
-                    "Venue": v["name"][:45],
-                    "Tier": v["tier"],
-                    "Status": v["recommended_status"],
-                    f"{EVENT_YEAR} Inquiries": v["inquiries"],
-                    f"{EVENT_YEAR} Booked": v["booked"],
-                }
-                for v in gt_activity
-            ]
-            st.dataframe(pd.DataFrame(gt_rows), hide_index=True, use_container_width=True)
-        else:
-            st.info("No growth-target venues flagged. Check the Airtable Venues table.")
-    elif inquiry_df is not None:
+    st.divider()
+    
+    year = sales_year(now_pacific().date())
+    tab_now, tab_study = st.tabs([f"📌 {year} at a glance", f"📚 {EVENT_YEAR} sales study"])
+    with tab_now:
+        render_glance(year)
         st.divider()
-        st.caption(
-            "Venue tier sections require an Airtable Personal Access Token. "
-            "Add it to Streamlit secrets as `airtable_pat`, or to macOS Keychain via "
-            "`security add-generic-password -s bigfun-airtable-pat -a paul -w <PAT> -U` for local dev."
-        )
+        render_upcoming_events()
+        st.divider()
+        render_dj_counts(year, show_total=False)
+    with tab_study:
+        render_study()
 
     # ==========================================================================
     # Footer
