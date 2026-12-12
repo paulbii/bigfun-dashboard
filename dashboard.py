@@ -302,6 +302,68 @@ def turnaway_breakdown(df, year, cutoff):
         out[names.get(value, "unmarked")] += 1
     return out
 
+
+def booking_rate_as_of(df, year, cutoff):
+    """Of the couples for `year` weddings who had decided by `cutoff` (Decision
+    Date), how many booked. Turn-aways and cancellations are left out: they say
+    nothing about how the conversation went. Rows with no Decision Date can't be
+    placed in time and are counted separately as undated."""
+    out = {"booked": 0, "decided": 0, "rate": None, "undated": 0}
+    rows = _wedding_inquiries(df, year)
+    if rows.empty:
+        return out
+    res = rows["Resolution"].astype(str).str.strip()
+    rows = rows[~res.isin(CAPACITY_RESOLUTIONS) & (res != "Canceled")]
+    decided_on = pd.to_datetime(rows["Decision Date"], errors="coerce")
+    out["undated"] = int(decided_on.isna().sum())
+    rows = rows[decided_on <= cutoff]
+    out["decided"] = len(rows)
+    out["booked"] = int((rows["Resolution"].astype(str).str.strip() == "Booked").sum())
+    out["rate"] = out["booked"] / out["decided"] if out["decided"] else None
+    return out
+
+
+VENUE_DROP_WORDS = {"the", "mansion", "gardens", "garden", "winery", "hotel", "thomas", "villa"}
+VENUE_ALIASES = {"clos lachance": "cordevalle"}
+
+
+def venue_key(name):
+    """One key per venue however the subject line spelled it ('Kohl' and
+    'Kohl Mansion', 'Thomas Fogarty Winery' and 'Fogarty')."""
+    name = re.sub(r"^or \d\d-\d\d-\d\d\s+", "", str(name or "").strip(), flags=re.I)
+    words = re.sub(r"[^a-z0-9 ]", " ", name.lower()).split()
+    key = " ".join(w for w in words if w not in VENUE_DROP_WORDS)
+    return VENUE_ALIASES.get(key, key)
+
+
+def venue_demand(df, year, cutoff, prev_cutoff, top=10):
+    """Wedding couples who asked by `cutoff`, by venue, against last year's
+    couples who asked by `prev_cutoff`: the top venues, the rest, and the
+    couples whose email named no venue."""
+    columns = ["Venue", str(year), f"{year - 1} at this point", "Change"]
+    if df is None or df.empty:
+        return pd.DataFrame(columns=columns)
+    event = pd.to_datetime(df["event_date"], errors="coerce")
+    asked = pd.to_datetime(df["asked_date"], errors="coerce")
+    weddings = df["kind"] == "wedding"
+    now = df[weddings & (event.dt.year == year) & (asked <= cutoff)]
+    then = df[weddings & (event.dt.year == year - 1) & (asked <= prev_cutoff)]
+    both = pd.concat([now.assign(_y="now"), then.assign(_y="then")])
+    both = both.assign(_key=both["venue"].map(venue_key),
+                       _name=both["venue"].str.replace(r"^or \d\d-\d\d-\d\d\s+", "", regex=True).str.strip())
+    named = both[both["_key"] != ""]
+    names = (named.groupby("_key")["_name"]
+             .agg(lambda s: sorted(s.value_counts().items(), key=lambda kv: (-kv[1], -len(kv[0])))[0][0]))
+    counts = named.groupby(["_key", "_y"]).size().unstack(fill_value=0).reindex(columns=["now", "then"], fill_value=0)
+    counts = counts.sort_values(["now", "then"], ascending=False)
+    rows = [(names[k], int(r["now"]), int(r["then"])) for k, r in counts.head(top).iterrows()]
+    rest = counts.iloc[top:]
+    if len(rest):
+        rows.append((f"Other venues ({len(rest)})", int(rest["now"].sum()), int(rest["then"].sum())))
+    unnamed = both[both["_key"] == ""]
+    rows.append(("No venue in the email", int((unnamed["_y"] == "now").sum()), int((unnamed["_y"] == "then").sum())))
+    return pd.DataFrame([(n, a, b, f"{a - b:+d}") for n, a, b in rows], columns=columns)
+
 def peak_saturdays(matrix_values, year):
     """Peak Saturdays (April-October) in a Matrix year tab: how many, how many
     show NO SPOTS, how many show 1 SPOT. A Saturday missing from the tab is open."""
@@ -1898,7 +1960,10 @@ def render_glance(year):
     def vs(now, then):
         return f"{now - then:+d} vs {year - 1}" if now is not None and then is not None else None
 
-    c1, c2, c3, c4 = st.columns(4)
+    rate = booking_rate_as_of(inquiry_df, year, pd.Timestamp(today))
+    rate_prev = booking_rate_as_of(inquiry_df, year - 1, pd.Timestamp(_years_back(today, 1)))
+
+    c1, c2, c5 = st.columns(3)
     with c1:
         st.metric(f"{year} events booked", booked if booked is not None else "–", delta=vs(booked, prev))
         parts = [f"{year - 1} at this point: {prev}" if prev is not None else None,
@@ -1920,6 +1985,18 @@ def render_glance(year):
                 f"when they decide, so the last {INQUIRY_SETTLE_DAYS} days are still filling in "
                 f"({asked_since} logged so far)."
             )
+    with c5:
+        pct = lambda r: f"{r['rate']:.0%}" if r["rate"] is not None else "–"
+        delta = (f"{(rate['rate'] - rate_prev['rate']) * 100:+.0f} pts vs {year - 1}"
+                 if rate["rate"] is not None and rate_prev["rate"] is not None else None)
+        st.metric("Booking rate so far", pct(rate), delta=delta)
+        undated = f" {rate['undated']} rows with no decision date are left out." if rate["undated"] else ""
+        st.caption(
+            f"{rate['booked']} of the {rate['decided']} couples who have decided booked "
+            f"({year - 1} at this point: {pct(rate_prev)}). Turn-aways and cancellations not counted.{undated}"
+        )
+
+    c3, c4, _ = st.columns(3)
     with c3:
         if sats:
             st.metric("Peak Saturdays full", f"{sats['full']} of {sats['total']}")
@@ -1938,7 +2015,8 @@ def render_glance(year):
         )
 
     asked_by = "today" if from_mail else f"{cutoff:%b} {cutoff.day}"
-    st.markdown(f"**Who's asking:** couples who asked by {asked_by}, by wedding day")
+    left, right = st.columns(2)
+    left.markdown(f"**Who's asking:** couples who asked by {asked_by}, by wedding day")
     split = pd.DataFrame(
         [
             (label, asked[key], asked_prev[key], f"{asked[key] - asked_prev[key]:+d}")
@@ -1951,7 +2029,12 @@ def render_glance(year):
         ],
         columns=["", str(year), f"{year - 1} at this point", "Change"],
     ).set_index("")
-    st.table(split)
+    left.table(split)
+    right.markdown(f"**Where couples are asking:** weddings asked about by {asked_by}, by venue")
+    if from_mail:
+        right.table(venue_demand(mail_df, year, cutoff, pd.Timestamp(_years_back(today, 1))).set_index("Venue"))
+    else:
+        right.caption("Needs the sales email count, which is out of date right now.")
 
     chart = create_sales_year_pace_chart(year, ya, yc)
     if chart:
