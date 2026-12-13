@@ -579,3 +579,38 @@ def test_dedup_blank_venue_same_date_collapses_known_limit():
     ])
     out = dedupe_inquiries(df)
     assert len(out) == 1
+
+
+def _rows_with_sheet_numbers(rows):
+    df = pd.DataFrame(rows)
+    df["_sheet_row"] = range(2, len(df) + 2)
+    return df
+
+
+def test_dedup_with_the_clean_tab_keeps_two_couples_on_one_date():
+    # The clean tab says neither row was replaced: two couples, both kept
+    df = _rows_with_sheet_numbers([
+        _tracker_row("1/3/2023 10:00:00", "8/19/2023", "Fogarty", "Full"),
+        _tracker_row("1/22/2023 10:00:00", "8/19/2023", "Fogarty", "Full"),
+    ])
+    assert len(dedupe_inquiries(df, replaced_rows=set())) == 2
+
+
+def test_dedup_with_the_clean_tab_drops_a_couple_logged_twice():
+    df = _rows_with_sheet_numbers([
+        _tracker_row("12/18/2025 10:00:00", "4/4/2026", "Nestldown", "Cold"),
+        _tracker_row("12/20/2025 10:00:00", "4/4/2026", "Nestldown", "Didn't Book"),
+        _tracker_row("1/7/2026 10:00:00", "6/5/2026", "", "Full"),
+        _tracker_row("5/8/2026 10:00:00", "6/5/2026", "", "Full"),
+    ])
+    out = dedupe_inquiries(df, replaced_rows={2})
+    assert sorted(out["Resolution"]) == ["Didn't Book", "Full", "Full"]
+
+
+def test_dedup_with_the_clean_tab_still_nets_cancellations():
+    df = _rows_with_sheet_numbers([
+        _tracker_row("1/1/2026 10:00:00", "9/5/2026", "Nestldown", "Booked"),
+        _tracker_row("2/1/2026 10:00:00", "9/5/2026", "Nestldown", "Canceled"),
+    ])
+    out = dedupe_inquiries(df, replaced_rows=set())
+    assert list(out["Resolution"]) == ["Canceled"]

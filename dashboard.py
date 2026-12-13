@@ -342,8 +342,10 @@ def _clean_rows(df, year, cutoff):
     if df is None or df.empty:
         return pd.DataFrame()
     decided = pd.to_datetime(df["decision_date"], errors="coerce")
+    # one couple logged twice: the older row stops counting the day the newer one came in
+    replaced = pd.to_datetime(df.get("replaced_on", pd.Series("", index=df.index)), errors="coerce")
     return df[(df["event_year"].astype(str) == str(year)) & (decided <= cutoff)
-              & (df["wedding"] != "no")]
+              & (df["wedding"] != "no") & ~(replaced <= cutoff)]
 
 
 def clean_booking_rate(df, year, cutoff):
@@ -488,16 +490,18 @@ def mail_couples_asking(df, year, cutoff):
     }
 
 
-def dedupe_inquiries(df):
+def dedupe_inquiries(df, replaced_rows=None):
     """Deduplicate inquiry rows by (Event Date, Venue), newest-first:
     - Multiple Booked entries = separate clients, keep all
     - Canceled with a timestamp after the earliest Booked = one cancellation,
       reduces the kept Booked rows by one (netting to zero keeps the newest
       Canceled row instead)
-    - Non-Booked only = keep the newest row
-    Venue is case-normalized so casing differences still pair up. Known limit:
-    rows with a BLANK venue share one key per date, so two different no-venue
-    inquiries for the same date collapse to one row.
+    - Non-Booked only, with replaced_rows (the tracker sheet rows the
+      "Tracker (clean)" tab marks as one couple logged again later): drop those
+      and keep every other row, since two couples can ask about one date.
+      Without it (the clean tab unreadable): keep the newest row, the old rule,
+      which also collapses different couples who asked about one date.
+    Venue is case-normalized so casing differences still pair up.
     Returns df unchanged if the key columns are missing."""
     if not ("Timestamp" in df.columns and "Event Date" in df.columns and "Venue (if known)" in df.columns):
         return df
@@ -518,6 +522,8 @@ def dedupe_inquiries(df):
         canceled_rows = group[resolutions == "canceled"]
 
         if len(booked_rows) == 0:
+            if replaced_rows is not None and "_sheet_row" in group.columns:
+                return group[~group["_sheet_row"].isin(replaced_rows)]
             # No bookings - keep newest row only
             return group.head(1)
 
@@ -562,6 +568,18 @@ def fill_blank_decision_dates(df):
     out.loc[blank, "Decision Date"] = [f"{t.month}/{t.day}/{t.year}" if pd.notna(t) else "" for t in logged]
     return out
 
+def replaced_tracker_rows():
+    """Tracker sheet rows the "Tracker (clean)" tab marks as one couple logged
+    again later (replaced_on), or None if the tab can't be read."""
+    try:
+        clean, _ = get_clean_tracker()
+    except Exception:
+        return None
+    if clean is None or clean.empty or "replaced_on" not in clean.columns:
+        return None
+    return {int(r) for r in clean.loc[clean["replaced_on"].astype(str).str.strip() != "", "row"]}
+
+
 @st.cache_data(ttl=3600)
 def get_inquiry_tracker_data():
     """Fetch all inquiry data from the Inquiry Tracker sheet."""
@@ -596,6 +614,7 @@ def get_inquiry_tracker_data():
     
     # Create DataFrame with remaining rows
     df = fill_blank_decision_dates(pd.DataFrame(all_values[1:], columns=unique_headers))
+    df["_sheet_row"] = range(2, len(df) + 2)
 
     # Track pre-dedup count
     pre_dedup_count = len(df)
@@ -629,7 +648,8 @@ def get_inquiry_tracker_data():
         )
         canceled_pre_booking = canceled_year - canceled_post_booking
     
-    df = dedupe_inquiries(df)
+    df = dedupe_inquiries(df, replaced_tracker_rows())
+    df = df.drop(columns=["_sheet_row"])
 
     # Store dedup stats in a special row (will be filtered out later)
     # Actually, let's add columns instead
@@ -2071,7 +2091,8 @@ def render_glance(year):
             )
     with c5:
         pct = lambda r: f"{r['rate']:.0%}" if r["rate"] is not None else "–"
-        delta = (f"{(rate['rate'] - rate_prev['rate']) * 100:+.0f} pts vs {year - 1}"
+        # from the rounded percentages, so 61% against 66% reads -5, not -4
+        delta = (f"{round(rate['rate'] * 100) - round(rate_prev['rate'] * 100):+d} pts vs {year - 1}"
                  if rate["rate"] is not None and rate_prev["rate"] is not None else None)
         st.metric("Booking rate so far", pct(rate), delta=delta)
         undated = (f" {rate['undated']} couples with no date recorded aren't counted."
@@ -2125,8 +2146,8 @@ def render_glance(year):
     right.markdown(f"**Where couples are asking:** weddings asked about by {asked_by}, by venue")
     if from_mail:
         right.table(venue_demand(mail_df, year, cutoff, pd.Timestamp(_years_back(today, 1))).set_index("Venue"))
-        right.caption("From Paul's sales email: the venue as written in the email's subject line. "
-                      "Some couples write before they have a venue, or the subject doesn't name it.")
+        right.caption("From Paul's sales email: the venue named in the subject line, or else in the "
+                      "couple's own email. Some couples write before they have a venue.")
     else:
         right.caption("Needs the sales email count, which is out of date right now.")
 

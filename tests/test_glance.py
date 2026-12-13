@@ -338,3 +338,17 @@ def test_clean_turnaways_count_full_and_turn_downs_by_decision_date():
 def test_clean_functions_handle_an_empty_tab():
     assert clean_booking_rate(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))["rate"] is None
     assert clean_turnaways(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))["total"] == 0
+
+
+def test_a_couple_logged_twice_counts_once_from_the_day_the_newer_row_came_in():
+    df = _clean([
+        ("2027", "2026-11-01", "Cold", "no", "yes", "", ""),
+        ("2027", "2026-11-20", "Didn't Book", "no", "yes", "", ""),
+        ("2027", "2026-11-05", "Full", "no", "yes", "", "True Capacity"),
+        ("2027", "2026-11-25", "Cold", "no", "yes", "", ""),
+    ])
+    df["replaced_on"] = ["2026-11-20", "", "2026-11-25", ""]
+    assert clean_booking_rate(df, 2027, pd.Timestamp("2026-12-12"))["decided"] == 2
+    assert clean_booking_rate(df, 2027, pd.Timestamp("2026-11-10"))["decided"] == 1   # older row still standing
+    assert clean_turnaways(df, 2027, pd.Timestamp("2026-12-12"))["total"] == 0
+    assert clean_turnaways(df, 2027, pd.Timestamp("2026-11-10"))["total"] == 1
