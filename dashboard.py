@@ -492,15 +492,19 @@ def venue_demand(df, year, cutoff, prev_cutoff, top=10, clean_df=None, days="all
     top venues by couples asking, the rest, and couples with no venue named.
     `days`: "all", "peak_sat" (Saturdays April-October) or "other"."""
     columns = ["Venue", "asked", "asked_prev", "booked", "booked_prev"]
+    # Both tabs carry venue_key from the shared matcher (dj_core.venue_key, written by
+    # the Mac job each morning). Use it only when both have it, so keys agree.
+    shared = all(d is not None and "venue_key" in d.columns for d in (df, clean_df))
+    keep = ["event_date", "venue"] + (["venue_key"] if shared else [])
     parts = []
     for y, cut, tag in [(year, cutoff, "now"), (year - 1, prev_cutoff, "then")]:
         m = _mail_weddings(df, y, cut)
         if m is not None and not m.empty:
-            parts.append(m[["event_date", "venue"]].assign(_y=tag, _what="asked"))
+            parts.append(m[keep].assign(_y=tag, _what="asked"))
         c = _clean_outcomes(clean_df, y, cut)
         if c is not None and not c.empty:
             c = c[c["resolution"] == "Booked"]
-            parts.append(c[["event_date", "venue"]].assign(_y=tag, _what="booked"))
+            parts.append(c[keep].assign(_y=tag, _what="booked"))
     if not parts:
         return pd.DataFrame(columns=columns)
     both = pd.concat(parts, ignore_index=True)
@@ -508,9 +512,13 @@ def venue_demand(df, year, cutoff, prev_cutoff, top=10, clean_df=None, days="all
     if days != "all":
         peak = day_group(both["event_date"]).values == "peak_sat"
         both = both[peak if days == "peak_sat" else ~peak]
-    both = both.assign(_key=both["venue"].map(venue_key),
-                       _name=both["venue"].str.replace(r"^or \d\d-\d\d-\d\d\s+", "", regex=True).str.strip(),
-                       _col=both["_what"] + both["_y"].map({"now": "", "then": "_prev"}))
+    if shared:
+        vk = both["venue_key"].fillna("").astype(str).str.strip()
+        both = both.assign(_key=vk.str.lower(), _name=vk)
+    else:
+        both = both.assign(_key=both["venue"].map(venue_key),
+                           _name=both["venue"].str.replace(r"^or \d\d-\d\d-\d\d\s+", "", regex=True).str.strip())
+    both = both.assign(_col=both["_what"] + both["_y"].map({"now": "", "then": "_prev"}))
     count = lambda d: d.groupby("_key")["_col"].value_counts().unstack(fill_value=0).reindex(columns=columns[1:], fill_value=0)
     named = both[both["_key"] != ""]
     rows = []
