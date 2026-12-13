@@ -265,26 +265,109 @@ def test_venue_key_merges_spellings():
     assert venue_key("") == ""
 
 
-def test_venue_demand_counts_this_year_and_last_by_cutoff():
+def _venue_mail():
     values = [
         ["event_date", "asked_date", "kind", "status", "venue", "date_source", "key", "", "Last run", "2026-12-12 05:30"],
-        ["2027-05-01", "2026-11-01", "wedding", "decided", "Kohl", "subject/folder", "a"],
-        ["2027-05-08", "2026-11-02", "wedding", "open", "Kohl Mansion", "subject/folder", "b"],
-        ["2027-05-15", "2026-11-03", "wedding", "decided", "Nestldown", "subject/folder", "c"],
+        ["2027-05-01", "2026-11-01", "wedding", "decided", "Kohl", "subject/folder", "a"],       # peak Saturday
+        ["2027-05-09", "2026-11-02", "wedding", "open", "Kohl Mansion", "subject/folder", "b"],  # Sunday
+        ["2027-05-15", "2026-11-03", "wedding", "decided", "Nestldown", "subject/folder", "c"],  # peak Saturday
         ["2027-05-22", "2026-12-20", "wedding", "decided", "Nestldown", "subject/folder", "d"],  # after the cutoff
         ["2027-05-29", "2026-11-04", "wedding", "decided", "", "text", "e"],
         ["2027-06-05", "2026-11-05", "other", "decided", "Kohl", "text", "f"],
         ["2026-05-02", "2025-11-01", "wedding", "decided", "Kohl Mansion", "subject/folder", "g"],
         ["2026-05-09", "2025-11-01", "wedding", "decided", "Hakone", "subject/folder", "h"],
     ]
-    df, _ = mail_inquiries_frame(values)
-    got = venue_demand(df, 2027, pd.Timestamp("2026-12-12"), pd.Timestamp("2025-12-12"), top=5)
-    assert list(got.columns) == ["Venue", "2027", "2026 at this point", "Change"]
-    rows = {r["Venue"]: (r["2027"], r["2026 at this point"]) for _, r in got.iterrows()}
-    assert rows["Kohl Mansion"] == (2, 1)
-    assert rows["Nestldown"] == (1, 0)
-    assert rows["Hakone"] == (0, 1)
-    assert rows["No venue in the email"] == (1, 0)
+    return mail_inquiries_frame(values)[0]
+
+
+def _venue_clean():
+    cols = ["event_year", "event_date", "decision_date", "resolution", "aag", "wedding", "canceled_later", "venue"]
+    rows = [
+        ("2027", "2027-05-01", "2026-11-10", "Booked", "no", "yes", "", "Kohl Mansion"),
+        ("2027", "2027-05-09", "2026-11-10", "Booked", "no", "unknown", "", "Kohl"),
+        ("2027", "2027-05-15", "2026-11-10", "Didn't Book", "no", "yes", "", "Nestldown"),   # not booked
+        ("2027", "2027-07-10", "2026-11-10", "Booked", "yes", "yes", "", "Allied Arts Guild"),  # AAG
+        ("2027", "2027-08-07", "2026-11-10", "Booked", "no", "yes", "yes", "Nestldown"),     # cancelled later
+        ("2027", "2027-08-14", "2026-12-20", "Booked", "no", "yes", "", "Nestldown"),        # after the cutoff
+        ("2026", "2026-05-09", "2025-11-10", "Booked", "no", "yes", "", "Hakone Gardens"),
+    ]
+    return pd.DataFrame([dict(zip(cols, r)) for r in rows])
+
+
+def test_venue_demand_counts_asked_and_booked_this_year_and_last():
+    got = venue_demand(_venue_mail(), 2027, pd.Timestamp("2026-12-12"), pd.Timestamp("2025-12-12"),
+                       clean_df=_venue_clean(), top=5)
+    assert list(got.columns) == ["Venue", "asked", "asked_prev", "booked", "booked_prev"]
+    rows = {r["Venue"]: tuple(r[1:]) for _, r in got.iterrows()}
+    assert rows["Kohl Mansion"] == (2, 1, 2, 0)
+    assert rows["Nestldown"] == (1, 0, 0, 0)
+    assert rows["Hakone"] == (0, 1, 0, 1)
+    assert rows["No venue named"] == (1, 0, 0, 0)
+
+
+def test_venue_demand_day_filter_applies_to_asked_and_booked():
+    args = (_venue_mail(), 2027, pd.Timestamp("2026-12-12"), pd.Timestamp("2025-12-12"))
+    peak = {r["Venue"]: tuple(r[1:]) for _, r in venue_demand(*args, clean_df=_venue_clean(), days="peak_sat").iterrows()}
+    assert peak["Kohl Mansion"] == (1, 1, 1, 0)       # 05-01 Saturday; last year's 05-02 was a Saturday too
+    assert peak["Nestldown"] == (1, 0, 0, 0)
+    other = {r["Venue"]: tuple(r[1:]) for _, r in venue_demand(*args, clean_df=_venue_clean(), days="other").iterrows()}
+    assert peak["Hakone"] == (0, 1, 0, 1)            # 05-09-26 was a Saturday
+    assert peak["No venue named"] == (1, 0, 0, 0)
+    other = {r["Venue"]: tuple(r[1:]) for _, r in venue_demand(*args, clean_df=_venue_clean(), days="other").iterrows()}
+    assert other["Kohl Mansion"] == (1, 0, 1, 0)      # the Sunday
+    assert "Hakone" not in other
+
+def test_venue_demand_without_the_clean_tab_has_zero_booked():
+    got = venue_demand(_venue_mail(), 2027, pd.Timestamp("2026-12-12"), pd.Timestamp("2025-12-12"))
+    assert got["booked"].sum() == 0 and got["asked"].sum() == 4
+
+
+# -- where the couples went, by wedding day ----------------------------------------
+from dashboard import day_group, outcomes_by_day  # noqa: E402
+
+
+def test_day_group_splits_peak_saturdays_from_the_rest():
+    days = pd.to_datetime(pd.Series(["2027-04-03", "2027-10-30", "2027-03-27", "2027-11-06",
+                                     "2027-05-07", "2027-05-09", "2027-05-05"]))
+    assert list(day_group(days)) == ["peak_sat", "peak_sat", "offpeak_sat", "offpeak_sat",
+                                     "fri_sun", "fri_sun", "mon_thu"]
+
+
+def _outcome_clean(rows):
+    cols = ["event_year", "event_date", "decision_date", "resolution", "aag", "wedding", "canceled_later",
+            "capacity_status", "replaced_on"]
+    return pd.DataFrame([dict(zip(cols, r)) for r in rows])
+
+
+def test_outcomes_by_day_counts_each_outcome_apart_by_cutoff():
+    mail = _venue_mail()
+    clean = _outcome_clean([
+        ("2027", "2027-05-01", "2026-11-01", "Booked", "no", "yes", "", "", ""),          # peak Sat
+        ("2027", "2027-05-08", "2026-11-01", "Didn't Book", "no", "yes", "", "", ""),     # peak Sat
+        ("2027", "2027-05-08", "2026-11-01", "Cold", "no", "unknown", "", "", ""),        # peak Sat
+        ("2027", "2027-05-08", "2026-11-01", "Full", "no", "yes", "", "True Capacity", ""),
+        ("2027", "2027-05-09", "2026-11-01", "We turn down", "no", "yes", "", "", ""),    # Sunday
+        ("2027", "2027-05-09", "2026-11-01", "Booked", "yes", "yes", "", "", ""),         # AAG: not booked here
+        ("2027", "2027-05-09", "2026-11-01", "Booked", "no", "yes", "yes", "", ""),       # cancelled later
+        ("2027", "2027-05-09", "2026-11-01", "Booked", "no", "no", "", "", ""),           # not a wedding
+        ("2027", "2027-05-09", "2026-12-20", "Booked", "no", "yes", "", "", ""),          # after the cutoff
+        ("2027", "2027-05-09", "2026-11-01", "Cold", "no", "yes", "", "", "2026-11-20"),  # replaced by a newer row
+        ("2027", "2027-03-27", "2026-11-01", "Booked", "no", "yes", "", "", ""),          # off-peak Sat
+    ])
+    got = outcomes_by_day(mail, clean, 2027, pd.Timestamp("2026-12-12"))
+    assert got["peak_sat"] == {"asked": 3, "open": 0, "booked": 1, "said_no": 1, "went_quiet": 1, "turned_away": 1}
+    assert got["fri_sun"] == {"asked": 1, "open": 1, "booked": 0, "said_no": 0, "went_quiet": 0, "turned_away": 1}
+    assert got["offpeak_sat"]["booked"] == 1
+    assert got["april_july"]["asked"] == 4 and got["april_july"]["booked"] == 1
+
+
+def test_outcomes_by_day_without_mail_leaves_asked_blank_and_keeps_outcomes():
+    clean = _outcome_clean([("2027", "2027-05-01", "2026-11-01", "Booked", "no", "yes", "", "", "")])
+    got = outcomes_by_day(None, clean, 2027, pd.Timestamp("2026-12-12"))
+    assert got["peak_sat"]["asked"] is None and got["peak_sat"]["open"] is None
+    assert got["peak_sat"]["booked"] == 1
+    got = outcomes_by_day(_venue_mail(), None, 2027, pd.Timestamp("2026-12-12"))
+    assert got["peak_sat"]["asked"] == 3 and got["peak_sat"]["booked"] is None
 
 
 # -- a blank Decision Date means the day the row was logged ----------------------
@@ -352,3 +435,35 @@ def test_a_couple_logged_twice_counts_once_from_the_day_the_newer_row_came_in():
     assert clean_booking_rate(df, 2027, pd.Timestamp("2026-11-10"))["decided"] == 1   # older row still standing
     assert clean_turnaways(df, 2027, pd.Timestamp("2026-12-12"))["total"] == 0
     assert clean_turnaways(df, 2027, pd.Timestamp("2026-11-10"))["total"] == 1
+
+
+# -- turn-aways by reason, peak Saturday vs other days ------------------------------
+from dashboard import turnaway_reasons_by_day  # noqa: E402
+
+
+def test_turnaway_reasons_by_day_keeps_each_reason_apart():
+    clean = _outcome_clean([
+        ("2027", "2027-05-01", "2026-11-01", "Full", "no", "yes", "", "True Capacity", ""),                       # peak Sat
+        ("2027", "2027-05-01", "2026-11-01", "Full", "no", "yes", "", "Artificial Cap (capacity unknown)", ""),
+        ("2027", "2027-05-08", "2026-11-01", "Full", "yes", "yes", "", "Artificial Cap (holding for AAG)", ""),
+        ("2027", "2027-05-09", "2026-11-01", "Full", "no", "yes", "", "Artificial Cap (capacity unknown)", ""),   # Sunday
+        ("2027", "2027-03-27", "2026-11-01", "Full", "no", "yes", "", "Artificial Cap (capacity known)", ""),     # off-peak
+        ("2027", "2027-05-15", "2026-11-01", "We turn down", "no", "yes", "", "", ""),
+        ("2027", "2027-05-16", "2026-11-01", "Full", "no", "yes", "", "", ""),                                    # Sunday, unmarked
+        ("2027", "2027-05-22", "2026-12-20", "Full", "no", "yes", "", "True Capacity", ""),                       # after the cutoff
+        ("2027", "2027-05-22", "2026-11-01", "Booked", "no", "yes", "", "", ""),                                  # not a turn-away
+    ])
+    got = turnaway_reasons_by_day(clean, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {
+        "true": {"peak_sat": 1, "other": 0},
+        "unknown": {"peak_sat": 1, "other": 1},
+        "aag": {"peak_sat": 1, "other": 0},
+        "known": {"peak_sat": 0, "other": 1},
+        "turned_down": {"peak_sat": 1, "other": 0},
+        "unmarked": {"peak_sat": 0, "other": 1},
+    }
+
+
+def test_turnaway_reasons_by_day_empty():
+    got = turnaway_reasons_by_day(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))
+    assert all(v == {"peak_sat": 0, "other": 0} for v in got.values())
