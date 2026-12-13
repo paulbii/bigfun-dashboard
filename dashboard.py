@@ -2265,7 +2265,7 @@ def render_glance(year):
         "Asked and Still deciding come from Paul's sales email; the rest from his Inquiry Tracker as each "
         "couple decides, so they don't add up to Asked (the gap is mostly couples still deciding). Still deciding is "
         f"{year} only: last year's couples have all answered by now. "
-        "Said no: the couple told us they went elsewhere. Went quiet: they stopped answering. "
+        "Said no: the couple told us no. Went quiet: they stopped answering. "
         "Allied Arts Guild couples and cancellations aren't counted, except in Turned away, which matches "
         "the card above. " + " ".join(notes)
     )
