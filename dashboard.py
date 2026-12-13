@@ -2282,7 +2282,7 @@ def render_glance(year):
                 for k, label in labels if reasons[k]["peak_sat"] + reasons[k]["other"]]
         if rows:
             st.markdown(f"**Why we turned couples away:** {year} weddings")
-            st.table(pd.DataFrame(rows, columns=["Reason"] + [f"{c} ({year % 100:02d})" for c in ["Peak Saturdays", "Other days", "Total"]]).set_index("Reason"))
+            st.table(pd.DataFrame(rows, columns=["Reason", "Peak Saturdays", "Other days", "Total"]).set_index("Reason"))
             prev = turnaway_reasons_by_day(clean_df, year - 1, prev_cutoff)
             unmarked_prev = sum(prev["unmarked"].values())
             total_prev = sum(sum(v.values()) for v in prev.values())
