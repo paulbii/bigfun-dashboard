@@ -13,13 +13,18 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dashboard import (  # noqa: E402
     booked_as_of,
+    booking_rate_as_of,
+    venue_demand,
+    venue_key,
     booking_pace_series,
     couples_asking,
+    fill_blank_decision_dates,
     mail_couples_asking,
     mail_inquiries_frame,
     mail_is_fresh,
     peak_saturdays,
     sales_year,
+    turnaway_breakdown,
     turnaways_as_of,
 )
 
@@ -187,3 +192,106 @@ def test_mail_is_fresh_within_three_days():
     assert mail_is_fresh(pd.Timestamp("2026-12-09 05:30"), date(2026, 12, 12))
     assert not mail_is_fresh(pd.Timestamp("2026-12-08 05:30"), date(2026, 12, 12))
     assert not mail_is_fresh(None, date(2026, 12, 12))
+
+
+# -- turn-away breakdown --------------------------------------------------------
+
+def test_turnaway_breakdown_splits_true_capacity_from_our_limits():
+    df = pd.DataFrame({
+        "Event Date": ["5/1/2027"] * 6 + ["5/8/2027"],
+        "Inquiry Date": ["9/1/2026"] * 6 + ["12/20/2026"],
+        "Resolution": ["Full", "Full", "Full", "Full", "We turn down", "Booked", "Full"],
+        "Capacity Status (if Full)": ["True Capacity", "Artificial Cap (capacity unknown)",
+                                      "Artificial Cap (holding for AAG)", "Artificial Cap (capacity known)",
+                                      "", "", "True Capacity"],
+        "Event Type": [""] * 7,
+        "Venue (if known)": ["Kohl"] * 7,
+    })
+    got = turnaway_breakdown(df, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {"true": 1, "unknown": 1, "aag": 1, "known": 1, "unmarked": 1}
+
+
+def test_turnaway_breakdown_without_the_column():
+    df = pd.DataFrame({"Event Date": ["5/1/2027"], "Inquiry Date": ["9/1/2026"], "Resolution": ["Full"],
+                       "Event Type": [""], "Venue (if known)": ["Kohl"]})
+    assert turnaway_breakdown(df, 2027, pd.Timestamp("2026-12-12"))["unmarked"] == 1
+
+
+# -- booking rate so far ---------------------------------------------------------
+
+def test_booking_rate_counts_decided_couples_by_cutoff_leaving_out_turnaways_and_cancels():
+    df = pd.DataFrame({
+        "Event Date": ["5/1/2027"] * 7,
+        "Inquiry Date": ["9/1/2026"] * 7,
+        "Decision Date": ["10/1/2026", "10/2/2026", "10/3/2026", "10/4/2026", "10/5/2026", "12/20/2026", ""],
+        "Resolution": ["Booked", "Booked", "Didn't Book", "Full", "Canceled", "Booked", "Booked"],
+        "Event Type": [""] * 7,
+        "Venue (if known)": ["Kohl"] * 7,
+    })
+    got = booking_rate_as_of(df, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {"booked": 2, "decided": 3, "rate": 2 / 3, "undated": 1}
+
+
+def test_booking_rate_places_a_blank_decision_date_by_when_the_row_was_logged():
+    df = pd.DataFrame({
+        "Timestamp": ["10/1/2026 9:00:00", "11/8/2026 19:21:14", "12/20/2026 8:00:00"],
+        "Event Date": ["5/1/2027"] * 3,
+        "Inquiry Date": ["9/1/2026"] * 3,
+        "Decision Date": ["10/1/2026", "", ""],
+        "Resolution": ["Booked", "Cold", "Cold"],
+        "Event Type": [""] * 3,
+        "Venue (if known)": ["Kohl"] * 3,
+    })
+    got = booking_rate_as_of(df, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {"booked": 1, "decided": 2, "rate": 0.5, "undated": 0}
+
+
+def test_booking_rate_none_when_nobody_decided():
+    df = pd.DataFrame({"Event Date": ["5/1/2027"], "Inquiry Date": ["9/1/2026"], "Decision Date": [""],
+                       "Resolution": ["Booked"], "Event Type": [""], "Venue (if known)": ["Kohl"]})
+    assert booking_rate_as_of(df, 2027, pd.Timestamp("2026-12-12"))["rate"] is None
+
+
+# -- where couples are asking ----------------------------------------------------
+
+def test_venue_key_merges_spellings():
+    assert venue_key("Kohl") == venue_key("Kohl Mansion")
+    assert venue_key("Hakone") == venue_key("Hakone Gardens")
+    assert venue_key("or 05-24-27 Nestldown") == venue_key("Nestldown")
+    assert venue_key("The Oceano Hotel") == venue_key("Oceano")
+    assert venue_key("Thomas Fogarty Winery") == venue_key("Fogarty")
+    assert venue_key("Clos LaChance") == venue_key("CordeValle Winery")
+    assert venue_key("Villa Montalvo") == venue_key("Montalvo")
+    assert venue_key("") == ""
+
+
+def test_venue_demand_counts_this_year_and_last_by_cutoff():
+    values = [
+        ["event_date", "asked_date", "kind", "status", "venue", "date_source", "key", "", "Last run", "2026-12-12 05:30"],
+        ["2027-05-01", "2026-11-01", "wedding", "decided", "Kohl", "subject/folder", "a"],
+        ["2027-05-08", "2026-11-02", "wedding", "open", "Kohl Mansion", "subject/folder", "b"],
+        ["2027-05-15", "2026-11-03", "wedding", "decided", "Nestldown", "subject/folder", "c"],
+        ["2027-05-22", "2026-12-20", "wedding", "decided", "Nestldown", "subject/folder", "d"],  # after the cutoff
+        ["2027-05-29", "2026-11-04", "wedding", "decided", "", "text", "e"],
+        ["2027-06-05", "2026-11-05", "other", "decided", "Kohl", "text", "f"],
+        ["2026-05-02", "2025-11-01", "wedding", "decided", "Kohl Mansion", "subject/folder", "g"],
+        ["2026-05-09", "2025-11-01", "wedding", "decided", "Hakone", "subject/folder", "h"],
+    ]
+    df, _ = mail_inquiries_frame(values)
+    got = venue_demand(df, 2027, pd.Timestamp("2026-12-12"), pd.Timestamp("2025-12-12"), top=5)
+    assert list(got.columns) == ["Venue", "2027", "2026 at this point", "Change"]
+    rows = {r["Venue"]: (r["2027"], r["2026 at this point"]) for _, r in got.iterrows()}
+    assert rows["Kohl Mansion"] == (2, 1)
+    assert rows["Nestldown"] == (1, 0)
+    assert rows["Hakone"] == (0, 1)
+    assert rows["No venue in the email"] == (1, 0)
+
+
+# -- a blank Decision Date means the day the row was logged ----------------------
+
+def test_blank_decision_date_takes_the_timestamp_day():
+    df = pd.DataFrame({"Timestamp": ["11/8/2026 19:21:14", "10/1/2026 9:00:00", ""],
+                       "Decision Date": ["", "9/30/2026", ""]})
+    out = fill_blank_decision_dates(df)
+    assert list(out["Decision Date"]) == ["11/8/2026", "9/30/2026", ""]
+    assert list(df["Decision Date"]) == ["", "9/30/2026", ""], "the input is not changed"
