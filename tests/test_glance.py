@@ -435,3 +435,35 @@ def test_a_couple_logged_twice_counts_once_from_the_day_the_newer_row_came_in():
     assert clean_booking_rate(df, 2027, pd.Timestamp("2026-11-10"))["decided"] == 1   # older row still standing
     assert clean_turnaways(df, 2027, pd.Timestamp("2026-12-12"))["total"] == 0
     assert clean_turnaways(df, 2027, pd.Timestamp("2026-11-10"))["total"] == 1
+
+
+# -- turn-aways by reason, peak Saturday vs other days ------------------------------
+from dashboard import turnaway_reasons_by_day  # noqa: E402
+
+
+def test_turnaway_reasons_by_day_keeps_each_reason_apart():
+    clean = _outcome_clean([
+        ("2027", "2027-05-01", "2026-11-01", "Full", "no", "yes", "", "True Capacity", ""),                       # peak Sat
+        ("2027", "2027-05-01", "2026-11-01", "Full", "no", "yes", "", "Artificial Cap (capacity unknown)", ""),
+        ("2027", "2027-05-08", "2026-11-01", "Full", "yes", "yes", "", "Artificial Cap (holding for AAG)", ""),
+        ("2027", "2027-05-09", "2026-11-01", "Full", "no", "yes", "", "Artificial Cap (capacity unknown)", ""),   # Sunday
+        ("2027", "2027-03-27", "2026-11-01", "Full", "no", "yes", "", "Artificial Cap (capacity known)", ""),     # off-peak
+        ("2027", "2027-05-15", "2026-11-01", "We turn down", "no", "yes", "", "", ""),
+        ("2027", "2027-05-16", "2026-11-01", "Full", "no", "yes", "", "", ""),                                    # Sunday, unmarked
+        ("2027", "2027-05-22", "2026-12-20", "Full", "no", "yes", "", "True Capacity", ""),                       # after the cutoff
+        ("2027", "2027-05-22", "2026-11-01", "Booked", "no", "yes", "", "", ""),                                  # not a turn-away
+    ])
+    got = turnaway_reasons_by_day(clean, 2027, pd.Timestamp("2026-12-12"))
+    assert got == {
+        "true": {"peak_sat": 1, "other": 0},
+        "unknown": {"peak_sat": 1, "other": 1},
+        "aag": {"peak_sat": 1, "other": 0},
+        "known": {"peak_sat": 0, "other": 1},
+        "turned_down": {"peak_sat": 1, "other": 0},
+        "unmarked": {"peak_sat": 0, "other": 1},
+    }
+
+
+def test_turnaway_reasons_by_day_empty():
+    got = turnaway_reasons_by_day(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))
+    assert all(v == {"peak_sat": 0, "other": 0} for v in got.values())

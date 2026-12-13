@@ -361,6 +361,31 @@ def clean_booking_rate(df, year, cutoff):
     return {"booked": booked, "decided": decided, "rate": booked / decided if decided else None, "undated": 0}
 
 
+CAPACITY_STATUS_KEYS = {"True Capacity": "true", "Artificial Cap (capacity unknown)": "unknown",
+                        "Artificial Cap (holding for AAG)": "aag", "Artificial Cap (capacity known)": "known"}
+
+
+def _turnaway_reason(resolution, status):
+    if resolution == "We turn down":
+        return "turned_down"
+    return CAPACITY_STATUS_KEYS.get(str(status).strip(), "unmarked")
+
+
+def turnaway_reasons_by_day(df, year, cutoff):
+    """The turn-aways clean_turnaways counts, by reason, split peak Saturday
+    (April-October) vs every other day. Each reason stays apart: every DJ booked
+    is not the same as a limit we set or a couple we chose not to take."""
+    out = {k: {"peak_sat": 0, "other": 0} for k in ["true", "unknown", "aag", "known", "turned_down", "unmarked"]}
+    rows = _clean_rows(df, year, cutoff)
+    if rows.empty:
+        return out
+    rows = rows[rows["resolution"].isin(CAPACITY_RESOLUTIONS)]
+    groups = day_group(rows["event_date"]).values
+    for res, status, g in zip(rows["resolution"], rows["capacity_status"].fillna(""), groups):
+        out[_turnaway_reason(res, status)]["peak_sat" if g == "peak_sat" else "other"] += 1
+    return out
+
+
 def clean_turnaways(df, year, cutoff):
     """`year` weddings we said no to by `cutoff` (Full or We turn down), by reason."""
     out = {"total": 0, "true": 0, "unknown": 0, "aag": 0, "known": 0, "turned_down": 0, "unmarked": 0}
@@ -368,10 +393,8 @@ def clean_turnaways(df, year, cutoff):
     if rows.empty:
         return out
     rows = rows[rows["resolution"].isin(CAPACITY_RESOLUTIONS)]
-    names = {"True Capacity": "true", "Artificial Cap (capacity unknown)": "unknown",
-             "Artificial Cap (holding for AAG)": "aag", "Artificial Cap (capacity known)": "known"}
     for res, status in zip(rows["resolution"], rows["capacity_status"].fillna("")):
-        key = "turned_down" if res == "We turn down" else names.get(status.strip(), "unmarked")
+        key = _turnaway_reason(res, status)
         out[key] += 1
     out["total"] = len(rows)
     return out
@@ -2245,6 +2268,30 @@ def render_glance(year):
         "Allied Arts Guild couples and cancellations aren't counted, except in Turned away, which matches "
         "the card above. " + " ".join(notes)
     )
+
+    if from_clean:
+        reasons = turnaway_reasons_by_day(clean_df, year, pd.Timestamp(today))
+        labels = [("true", "Every DJ was booked"),
+                  ("unknown", f"Before the {year} DJ dates were in"),
+                  ("aag", "Date held for Allied Arts Guild"),
+                  ("known", "Another limit we set"),
+                  ("turned_down", "We chose not to take it"),
+                  ("unmarked", "No reason recorded")]
+        rows = [(label, reasons[k]["peak_sat"], reasons[k]["other"], reasons[k]["peak_sat"] + reasons[k]["other"])
+                for k, label in labels if reasons[k]["peak_sat"] + reasons[k]["other"]]
+        if rows:
+            st.markdown(f"**Why we turned couples away:** {year} weddings")
+            st.table(pd.DataFrame(rows, columns=["Reason", "Peak Saturdays", "Other days", "Total"]).set_index("Reason"))
+            prev = turnaway_reasons_by_day(clean_df, year - 1, prev_cutoff)
+            unmarked_prev = sum(prev["unmarked"].values())
+            total_prev = sum(sum(v.values()) for v in prev.values())
+            prev_note = (f" Last year at this point {unmarked_prev} of {total_prev} had no reason recorded "
+                         "(the reason field started in January 2026), so the two years can't be compared by reason."
+                         if total_prev and unmarked_prev * 2 > total_prev else "")
+            st.caption(
+                "From the Capacity Status Paul records in his Inquiry Tracker. Only \"Every DJ was booked\" means we "
+                "had no room; the rest are limits we set or couples we chose not to take." + prev_note
+            )
 
     st.markdown(f"**Where couples are asking:** {year} weddings by venue ({year} / {year - 1} at this point)")
     days = st.radio("Wedding day", ["All days", "Peak Saturdays", "Other days"], horizontal=True,
