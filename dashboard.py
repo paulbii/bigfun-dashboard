@@ -500,6 +500,19 @@ def dedupe_inquiries(df):
     return df.drop(columns=["_parsed_timestamp", "_dedup_key"], errors="ignore")
 
 
+
+def fill_blank_decision_dates(df):
+    """The tracker form says to leave Decision Date blank for today's date, so a
+    blank one means the day the row was logged: fill it from the Timestamp
+    (M/D/YYYY, the tracker's own format). Rows with neither stay blank."""
+    if "Decision Date" not in df.columns or "Timestamp" not in df.columns:
+        return df
+    out = df.copy()
+    blank = out["Decision Date"].astype(str).str.strip() == ""
+    logged = pd.to_datetime(out.loc[blank, "Timestamp"], errors="coerce")
+    out.loc[blank, "Decision Date"] = [f"{t.month}/{t.day}/{t.year}" if pd.notna(t) else "" for t in logged]
+    return out
+
 @st.cache_data(ttl=3600)
 def get_inquiry_tracker_data():
     """Fetch all inquiry data from the Inquiry Tracker sheet."""
@@ -533,7 +546,7 @@ def get_inquiry_tracker_data():
             seen[h] = 1
     
     # Create DataFrame with remaining rows
-    df = pd.DataFrame(all_values[1:], columns=unique_headers)
+    df = fill_blank_decision_dates(pd.DataFrame(all_values[1:], columns=unique_headers))
 
     # Track pre-dedup count
     pre_dedup_count = len(df)

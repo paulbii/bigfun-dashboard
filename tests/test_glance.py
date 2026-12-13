@@ -18,6 +18,7 @@ from dashboard import (  # noqa: E402
     venue_key,
     booking_pace_series,
     couples_asking,
+    fill_blank_decision_dates,
     mail_couples_asking,
     mail_inquiries_frame,
     mail_is_fresh,
@@ -284,3 +285,13 @@ def test_venue_demand_counts_this_year_and_last_by_cutoff():
     assert rows["Nestldown"] == (1, 0)
     assert rows["Hakone"] == (0, 1)
     assert rows["No venue in the email"] == (1, 0)
+
+
+# -- a blank Decision Date means the day the row was logged ----------------------
+
+def test_blank_decision_date_takes_the_timestamp_day():
+    df = pd.DataFrame({"Timestamp": ["11/8/2026 19:21:14", "10/1/2026 9:00:00", ""],
+                       "Decision Date": ["", "9/30/2026", ""]})
+    out = fill_blank_decision_dates(df)
+    assert list(out["Decision Date"]) == ["11/8/2026", "9/30/2026", ""]
+    assert list(df["Decision Date"]) == ["", "9/30/2026", ""], "the input is not changed"
