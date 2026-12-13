@@ -467,3 +467,17 @@ def test_turnaway_reasons_by_day_keeps_each_reason_apart():
 def test_turnaway_reasons_by_day_empty():
     got = turnaway_reasons_by_day(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))
     assert all(v == {"peak_sat": 0, "other": 0} for v in got.values())
+
+
+def test_venue_demand_uses_the_shared_venue_key_when_both_tabs_have_it():
+    mail = _venue_mail()
+    mail["venue_key"] = mail["venue"].map(lambda v: {"Kohl": "Kohl Mansion", "Kohl Mansion": "Kohl Mansion",
+                                                     "Nestldown": "Nestldown", "Hakone": "Hakone Gardens"}.get(v, v))
+    clean = _venue_clean()
+    clean.loc[0, "venue"] = "Kohl Mansion (main lawn)"      # a spelling only the shared key resolves
+    clean["venue_key"] = clean["venue"].map(lambda v: "Kohl Mansion" if v.startswith("Kohl") else
+                                            ("Hakone Gardens" if v.startswith("Hakone") else v))
+    got = venue_demand(mail, 2027, pd.Timestamp("2026-12-12"), pd.Timestamp("2025-12-12"), clean_df=clean)
+    rows = {r["Venue"]: tuple(r[1:]) for _, r in got.iterrows()}
+    assert rows["Kohl Mansion"] == (2, 1, 2, 0)
+    assert rows["Hakone Gardens"] == (0, 1, 0, 1)
