@@ -2250,7 +2250,8 @@ def render_glance(year):
         # Still deciding: this year only (last year's couples have all decided by now)
         [[label] + [("–" if now[key][m] is None else str(now[key][m])) if m == "open"
                     else pair(now[key][m], then[key][m]) for m, _ in measures] for key, label in DAY_GROUPS],
-        columns=["Wedding day"] + [name for _, name in measures],
+        columns=["Wedding day"] + [f"{name} ({year % 100:02d})" if m == "open"
+                                   else f"{name} ({year % 100:02d} / {(year - 1) % 100:02d})" for m, name in measures],
     ).set_index("Wedding day")
     st.markdown(f"**Where the couples went:** {year} weddings, by the day of the wedding "
                 f"({year} / {year - 1} at this point)")
