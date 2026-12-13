@@ -139,6 +139,14 @@ def get_mail_inquiries():
 
 
 @st.cache_data(ttl=3600)
+def get_clean_tracker():
+    """Booking Snapshots 'Tracker (clean)' tab as (rows, last run); same header shape as the mail tab."""
+    client = get_google_client()
+    sheet = open_spreadsheet_with_retry(client, BOOKING_SNAPSHOTS_SHEET_ID)
+    return mail_inquiries_frame(sheet.worksheet("Tracker (clean)").get_all_values())
+
+
+@st.cache_data(ttl=3600)
 def get_year_ahead_data():
     """Booking Snapshots 'Year Ahead' tab: events booked for year Y on each
     calendar day of year Y-1 (one column per event year)."""
@@ -323,6 +331,47 @@ def booking_rate_as_of(df, year, cutoff):
     out["decided"] = len(rows)
     out["booked"] = int((rows["Resolution"].astype(str).str.strip() == "Booked").sum())
     out["rate"] = out["booked"] / out["decided"] if out["decided"] else None
+    return out
+
+
+# ---- "Tracker (clean)": the Inquiry Tracker with the shared reading rules applied
+# (dj_core in the checker repo; ~/EA/references/inquiry-tracker-field-guide.md).
+# Rewritten each morning with the mail tab. One row per inquiry.
+
+def _clean_rows(df, year, cutoff):
+    if df is None or df.empty:
+        return pd.DataFrame()
+    decided = pd.to_datetime(df["decision_date"], errors="coerce")
+    return df[(df["event_year"].astype(str) == str(year)) & (decided <= cutoff)
+              & (df["wedding"] != "no")]
+
+
+def clean_booking_rate(df, year, cutoff):
+    """Of the couples for `year` weddings who had decided by `cutoff`, how many
+    booked. Left out: Allied Arts Guild couples (the venue places them), turn-aways,
+    cancellations, and events that aren't weddings."""
+    rows = _clean_rows(df, year, cutoff)
+    if not rows.empty:
+        rows = rows[(rows["aag"] == "no") & (rows["canceled_later"] != "yes")
+                    & rows["resolution"].isin(["Booked", "Didn't Book", "Cold"])]
+    booked = int((rows["resolution"] == "Booked").sum()) if not rows.empty else 0
+    decided = len(rows)
+    return {"booked": booked, "decided": decided, "rate": booked / decided if decided else None, "undated": 0}
+
+
+def clean_turnaways(df, year, cutoff):
+    """`year` weddings we said no to by `cutoff` (Full or We turn down), by reason."""
+    out = {"total": 0, "true": 0, "unknown": 0, "aag": 0, "known": 0, "turned_down": 0, "unmarked": 0}
+    rows = _clean_rows(df, year, cutoff)
+    if rows.empty:
+        return out
+    rows = rows[rows["resolution"].isin(CAPACITY_RESOLUTIONS)]
+    names = {"True Capacity": "true", "Artificial Cap (capacity unknown)": "unknown",
+             "Artificial Cap (holding for AAG)": "aag", "Artificial Cap (capacity known)": "known"}
+    for res, status in zip(rows["resolution"], rows["capacity_status"].fillna("")):
+        key = "turned_down" if res == "We turn down" else names.get(status.strip(), "unmarked")
+        out[key] += 1
+    out["total"] = len(rows)
     return out
 
 
@@ -1964,8 +2013,22 @@ def render_glance(year):
         asked = couples_asking(inquiry_df, year, cutoff)
         asked_prev = couples_asking(inquiry_df, year - 1, pd.Timestamp(_years_back(cutoff.date(), 1)))
         asked_since = couples_asking(inquiry_df, year, pd.Timestamp(today))["total"] - asked["total"]
-    turned = turnaways_as_of(inquiry_df, year, pd.Timestamp(today))
-    turned_prev = turnaways_as_of(inquiry_df, year - 1, pd.Timestamp(_years_back(today, 1)))
+    # Outcomes: from the cleaned tracker tab (shared rules, one row per inquiry) when
+    # it is fresh; otherwise from the raw tracker.
+    clean_df, clean_run = pd.DataFrame(), None
+    try:
+        clean_df, clean_run = get_clean_tracker()
+    except Exception:
+        pass
+    from_clean = mail_is_fresh(clean_run, today)
+    last_year = pd.Timestamp(_years_back(today, 1))
+    if from_clean:
+        why = clean_turnaways(clean_df, year, pd.Timestamp(today))
+        turned, turned_prev = why["total"], clean_turnaways(clean_df, year - 1, last_year)["total"]
+    else:
+        turned = turnaways_as_of(inquiry_df, year, pd.Timestamp(today))
+        turned_prev = turnaways_as_of(inquiry_df, year - 1, last_year)
+        why = dict(turnaway_breakdown(inquiry_df, year, pd.Timestamp(today)), turned_down=0)
 
     sats = None
     try:
@@ -1976,8 +2039,10 @@ def render_glance(year):
     def vs(now, then):
         return f"{now - then:+d} vs {year - 1}" if now is not None and then is not None else None
 
-    rate = booking_rate_as_of(inquiry_df, year, pd.Timestamp(today))
-    rate_prev = booking_rate_as_of(inquiry_df, year - 1, pd.Timestamp(_years_back(today, 1)))
+    rate_fn = clean_booking_rate if from_clean else booking_rate_as_of
+    source_df = clean_df if from_clean else inquiry_df
+    rate = rate_fn(source_df, year, pd.Timestamp(today))
+    rate_prev = rate_fn(source_df, year - 1, last_year)
 
     c1, c2, c5 = st.columns(3)
     with c1:
@@ -2011,11 +2076,13 @@ def render_glance(year):
         st.metric("Booking rate so far", pct(rate), delta=delta)
         undated = (f" {rate['undated']} couples with no date recorded aren't counted."
                    if rate["undated"] else "")
+        left_out = ("Allied Arts Guild couples (the venue sends them to us), couples we turned away, "
+                    "cancellations and non-wedding events aren't counted."
+                    if from_clean else "Couples we turned away and cancellations aren't counted.")
         st.caption(
             f"Of the {rate['decided']} couples who have given us an answer, {rate['booked']} booked. "
             f"Same point last year: {rate_prev['booked']} of {rate_prev['decided']}. From Paul's Inquiry "
-            f"Tracker, where he records each couple's outcome. Couples we turned away and "
-            f"cancellations aren't counted.{undated}"
+            f"Tracker, where he records each couple's outcome. {left_out}{undated}"
         )
 
     c3, c4, _ = st.columns(3)
@@ -2028,13 +2095,14 @@ def render_glance(year):
             )
     with c4:
         st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
-        why = turnaway_breakdown(inquiry_df, year, pd.Timestamp(today))
         limits = why["unknown"] + why["aag"] + why["known"]
+        chose = f" {why['turned_down']} we chose not to take." if why["turned_down"] else ""
+        unmarked = f" {why['unmarked']} with no reason recorded." if why["unmarked"] else ""
         st.caption(
             f"Couples we had to say no to, from Paul's Inquiry Tracker. {why['true']} because every DJ "
             f"was booked. {limits} because of limits we set: {why['unknown']} while {year} DJ availability "
-            f"wasn't known yet, {why['aag']} dates held for Allied Arts Guild couples, {why['known']} other "
-            f"limits. {why['unmarked']} with no reason recorded. Same point last year: {turned_prev}."
+            f"wasn't known yet, {why['aag']} dates held for Allied Arts Guild couples, {why['known']} for other "
+            f"reasons.{chose}{unmarked} Same point last year: {turned_prev}."
         )
 
     asked_by = "today" if from_mail else f"{cutoff:%b} {cutoff.day}"

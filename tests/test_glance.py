@@ -295,3 +295,46 @@ def test_blank_decision_date_takes_the_timestamp_day():
     out = fill_blank_decision_dates(df)
     assert list(out["Decision Date"]) == ["11/8/2026", "9/30/2026", ""]
     assert list(df["Decision Date"]) == ["", "9/30/2026", ""], "the input is not changed"
+
+
+# ---- "Tracker (clean)" tab: the shared reading rules already applied ----
+from dashboard import clean_booking_rate, clean_turnaways  # noqa: E402
+
+
+def _clean(rows):
+    cols = ["event_year", "decision_date", "resolution", "aag", "wedding", "canceled_later", "capacity_status"]
+    return pd.DataFrame([dict(zip(cols, r)) for r in rows])
+
+
+def test_clean_booking_rate_follows_the_agreed_rules():
+    df = _clean([
+        ("2027", "2026-11-01", "Booked", "no", "yes", "", ""),
+        ("2027", "2026-11-02", "Cold", "no", "unknown", "", ""),        # unknown counts as a wedding
+        ("2027", "2026-11-03", "Didn't Book", "no", "no", "", ""),     # not a wedding
+        ("2027", "2026-11-04", "Booked", "yes", "yes", "", ""),        # Allied Arts Guild
+        ("2027", "2026-11-05", "Booked", "no", "yes", "yes", ""),      # cancelled later
+        ("2027", "2026-11-06", "Full", "no", "yes", "", "True Capacity"),
+        ("2027", "2026-12-20", "Booked", "no", "yes", "", ""),         # after the cutoff
+        ("2026", "2025-11-01", "Booked", "no", "yes", "", ""),         # other year
+    ])
+    r = clean_booking_rate(df, 2027, pd.Timestamp("2026-12-12"))
+    assert (r["booked"], r["decided"], r["rate"]) == (1, 2, 0.5)
+
+
+def test_clean_turnaways_count_full_and_turn_downs_by_decision_date():
+    df = _clean([
+        ("2027", "2026-11-01", "Full", "no", "yes", "", "True Capacity"),
+        ("2027", "2026-11-01", "Full", "no", "yes", "", "True Capacity"),     # a second couple, same date
+        ("2027", "2026-11-02", "Full", "yes", "unknown", "", "Artificial Cap (holding for AAG)"),
+        ("2027", "2026-11-03", "Full", "no", "yes", "", ""),
+        ("2027", "2026-11-04", "We turn down", "no", "yes", "", ""),
+        ("2027", "2026-11-05", "Full", "no", "no", "", "True Capacity"),     # not a wedding
+        ("2027", "2026-12-20", "Full", "no", "yes", "", "True Capacity"),    # after the cutoff
+    ])
+    t = clean_turnaways(df, 2027, pd.Timestamp("2026-12-12"))
+    assert t == {"total": 5, "true": 2, "unknown": 0, "aag": 1, "known": 0, "turned_down": 1, "unmarked": 1}
+
+
+def test_clean_functions_handle_an_empty_tab():
+    assert clean_booking_rate(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))["rate"] is None
+    assert clean_turnaways(pd.DataFrame(), 2027, pd.Timestamp("2026-12-12"))["total"] == 0
