@@ -2299,10 +2299,11 @@ def render_glance(year):
     if from_mail:
         v = venue_demand(mail_df, year, pd.Timestamp(today), prev_cutoff, clean_df=clean_src,
                          days={"All days": "all", "Peak Saturdays": "peak_sat", "Other days": "other"}[days])
+        years = f"{year % 100:02d} / {(year - 1) % 100:02d}"
         table = pd.DataFrame({
             "Venue": v["Venue"],
-            "Asked": [f"{a} / {b}" for a, b in zip(v["asked"], v["asked_prev"])],
-            "Booked": [f"{a} / {b}" if from_clean else "–" for a, b in zip(v["booked"], v["booked_prev"])],
+            f"Asked ({years})": [f"{a} / {b}" for a, b in zip(v["asked"], v["asked_prev"])],
+            f"Booked ({years})": [f"{a} / {b}" if from_clean else "–" for a, b in zip(v["booked"], v["booked_prev"])],
         }).set_index("Venue")
         st.table(table)
         st.caption("Asked: the venue named in the subject line of Paul's sales email, or else in the couple's own "
