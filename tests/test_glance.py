@@ -130,26 +130,25 @@ def test_turnaways_count_full_and_we_turn_down_by_cutoff():
     assert turnaways_as_of(df, 2027, pd.Timestamp("2026-11-01")) == 2
 
 
-# -- peak_saturdays -------------------------------------------------------------
+# -- peak_saturdays: the checker's count, never the Matrix's NO SPOTS / 1 SPOT columns ----
 
-MATRIX = [
-    ["DATE", "NO SPOTS", "1 SPOT", "Henry"],
-    ["Sat 4/17", "", "(1 SPOT)", "BOOKED"],
-    ["Sat 5/1", "((NO SPOTS))", "", "BOOKED"],
-    ["Sun 5/2", "NO SPOTS", "", "BOOKED"],     # not a Saturday
-    ["Sat 3/27", "NO SPOTS", "", "BOOKED"],    # before April
-    ["Sat 6/5", "", "", "BOOKED"],
-]
+SATURDAYS = pd.DataFrame([
+    {"event_date": "2027-03-27", "peak": "no", "spots": "0"},     # before April
+    {"event_date": "2027-04-17", "peak": "yes", "spots": "0"},
+    {"event_date": "2027-05-01", "peak": "yes", "spots": "0"},
+    {"event_date": "2027-05-15", "peak": "yes", "spots": "1"},
+    {"event_date": "2027-06-05", "peak": "yes", "spots": "2"},
+])
 
 
-def test_peak_saturdays_counts_april_to_october_only():
-    out = peak_saturdays(MATRIX, 2027)
+def test_peak_saturdays_counts_the_checkers_full_and_one_spot_dates():
     # 2027 has 31 Saturdays from April 3 to October 30
-    assert out == {"total": 31, "full": 1, "one_spot": 1}
+    assert peak_saturdays(SATURDAYS, 2027) == {"total": 31, "full": 2, "one_spot": 1}
 
 
-def test_peak_saturdays_empty_matrix():
-    assert peak_saturdays([], 2027) == {"total": 31, "full": 0, "one_spot": 0}
+def test_peak_saturdays_without_the_checker_tab_is_none():
+    assert peak_saturdays(pd.DataFrame(), 2027) is None
+    assert peak_saturdays(None, 2027) is None
 
 
 # -- couples asking, from the mail tab -----------------------------------------
@@ -162,12 +161,13 @@ MAIL_VALUES = [
     ["2027-08-07", "2026-12-13", "wedding", "decided", "", "text", "d"],           # asked after the cutoff
     ["2027-07-10", "2026-10-01", "other", "decided", "", "text", "e"],             # a party
     ["2026-05-02", "2025-12-01", "wedding", "decided", "", "text", "f"],           # last year's
+    ["2027-09-14", "2026-11-15", "unknown", "decided", "", "text", "g"],           # Tuesday, kind unknown: a wedding
 ]
 
 
 def test_mail_frame_reads_rows_and_last_run():
     df, last_run = mail_inquiries_frame(MAIL_VALUES)
-    assert len(df) == 6
+    assert len(df) == 7
     assert last_run == pd.Timestamp("2026-12-12 05:30:04")
     assert list(df.columns[:4]) == ["event_date", "asked_date", "kind", "status"]
 
@@ -180,7 +180,7 @@ def test_mail_frame_empty_or_headerless():
 def test_mail_couples_asking_counts_weddings_by_cutoff_and_splits_days():
     df, _ = mail_inquiries_frame(MAIL_VALUES)
     got = mail_couples_asking(df, 2027, pd.Timestamp("2026-12-12"))
-    assert got == {"total": 3, "saturday": 1, "fri_sun": 1, "other_days": 1, "april_july": 2, "open": 1}
+    assert got == {"total": 4, "saturday": 1, "fri_sun": 1, "other_days": 2, "april_july": 2, "open": 1}
     assert mail_couples_asking(df, 2026, pd.Timestamp("2025-12-12"))["total"] == 1
 
 
@@ -402,6 +402,19 @@ def test_clean_booking_rate_follows_the_agreed_rules():
     ])
     r = clean_booking_rate(df, 2027, pd.Timestamp("2026-12-12"))
     assert (r["booked"], r["decided"], r["rate"]) == (1, 2, 0.5)
+
+
+def test_couples_who_never_replied_are_left_out_of_the_booking_rate_and_counted():
+    df = _clean([
+        ("2027", "2026-11-01", "Booked", "no", "yes", "", ""),
+        ("2027", "2026-11-02", "Cold", "no", "yes", "", ""),
+        ("2027", "2026-11-03", "Cold", "no", "yes", "", ""),
+        ("2027", "2026-11-04", "Didn't Book", "no", "yes", "", ""),
+    ])
+    df["level"] = ["Phone call", "Never acknowledged", "Emailed back", "Never acknowledged"]
+    r = clean_booking_rate(df, 2027, pd.Timestamp("2026-12-12"))
+    # only a Cold couple who never acknowledged us is left out; a Didn't Book answer is an answer
+    assert (r["booked"], r["decided"], r["never_replied"]) == (1, 3, 1)
 
 
 def test_clean_turnaways_count_full_and_turn_downs_by_decision_date():

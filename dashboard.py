@@ -159,14 +159,12 @@ def get_year_ahead_data():
 
 
 @st.cache_data(ttl=3600)
-def get_matrix_values(year):
-    """All cells of one Availability Matrix year tab (header row first), or []."""
+def get_checker_saturdays():
+    """Booking Snapshots 'Saturdays (checker)' tab as (rows, last run): each Saturday's open
+    spots as the availability checker counts them, written by the 5:30 job."""
     client = get_google_client()
-    sheet = open_spreadsheet_with_retry(client, AVAILABILITY_MATRIX_SHEET_ID)
-    try:
-        return sheet.worksheet(str(year)).get_all_values()
-    except Exception:
-        return []
+    sheet = open_spreadsheet_with_retry(client, BOOKING_SNAPSHOTS_SHEET_ID)
+    return mail_inquiries_frame(sheet.worksheet("Saturdays (checker)").get_all_values())
 
 
 # =============================================================================
@@ -353,12 +351,20 @@ def clean_booking_rate(df, year, cutoff):
     booked. Left out: Allied Arts Guild couples (the venue places them), turn-aways,
     cancellations, and events that aren't weddings."""
     rows = _clean_rows(df, year, cutoff)
+    never = 0
     if not rows.empty:
         rows = rows[(rows["aag"] == "no") & (rows["canceled_later"] != "yes")
                     & rows["resolution"].isin(["Booked", "Didn't Book", "Cold"])]
+        # A couple who went cold without ever answering us never had a sales conversation;
+        # counted apart, not as a loss (Paul, 2026-12-13).
+        level = rows.get("level", pd.Series("", index=rows.index)).astype(str).str.strip()
+        silent = (rows["resolution"] == "Cold") & (level == "Never acknowledged")
+        never = int(silent.sum())
+        rows = rows[~silent]
     booked = int((rows["resolution"] == "Booked").sum()) if not rows.empty else 0
     decided = len(rows)
-    return {"booked": booked, "decided": decided, "rate": booked / decided if decided else None, "undated": 0}
+    return {"booked": booked, "decided": decided, "rate": booked / decided if decided else None, "undated": 0,
+            "never_replied": never}
 
 
 CAPACITY_STATUS_KEYS = {"True Capacity": "true", "Artificial Cap (capacity unknown)": "unknown",
@@ -440,7 +446,7 @@ def _mail_weddings(df, year, cutoff):
         return None
     event = pd.to_datetime(df["event_date"], errors="coerce")
     asked = pd.to_datetime(df["asked_date"], errors="coerce")
-    return df[(df["kind"] == "wedding") & (event.dt.year == year) & (asked <= cutoff)]
+    return df[(df["kind"] != "other") & (event.dt.year == year) & (asked <= cutoff)]   # unknown counts as a wedding
 
 
 def _clean_outcomes(df, year, cutoff):
@@ -538,29 +544,23 @@ def venue_demand(df, year, cutoff, prev_cutoff, top=10, clean_df=None, days="all
     out = pd.DataFrame(rows, columns=columns)
     return out[out[columns[1:]].sum(axis=1) > 0].reset_index(drop=True)
 
-def peak_saturdays(matrix_values, year):
-    """Peak Saturdays (April-October) in a Matrix year tab: how many, how many
-    show NO SPOTS, how many show 1 SPOT. A Saturday missing from the tab is open."""
+def peak_saturdays(saturdays, year):
+    """Peak Saturdays (April-October) of `year`: how many, how many have no spot
+    left and how many have one, as the availability checker counts them from the
+    DJ, TBA and AAG columns (the 'Saturdays (checker)' tab). The Matrix's NO SPOTS
+    and 1 SPOT columns are never read: Paul, 2026-12-13, they aren't credible.
+    None when the tab is missing, so the card shows nothing rather than a wrong count."""
+    if saturdays is None or saturdays.empty:
+        return None
     first = date(year, 4, 1)
     total = sum(
         1 for n in range((date(year, 10, 31) - first).days + 1)
         if (first + timedelta(days=n)).weekday() == 5
     )
-    full = one_spot = 0
-    if matrix_values:
-        header = [h.strip().upper() for h in matrix_values[0]]
-        no_col = header.index("NO SPOTS") if "NO SPOTS" in header else None
-        one_col = header.index("1 SPOT") if "1 SPOT" in header else None
-        for row in matrix_values[1:]:
-            m = re.match(r"\s*Sat\s+(\d{1,2})/(\d{1,2})", row[0] if row else "")
-            if not m or int(m.group(1)) not in PEAK_MONTHS:
-                continue
-            cell = lambda c: str(row[c]).upper() if c is not None and c < len(row) else ""
-            if "NO SPOTS" in cell(no_col):
-                full += 1
-            elif "SPOT" in cell(one_col):
-                one_spot += 1
-    return {"total": total, "full": full, "one_spot": one_spot}
+    day = pd.to_datetime(saturdays["event_date"], errors="coerce")
+    spots = pd.to_numeric(saturdays["spots"], errors="coerce")
+    peak = saturdays[(day.dt.year == year) & day.dt.month.isin(PEAK_MONTHS)].index
+    return {"total": total, "full": int((spots[peak] <= 0).sum()), "one_spot": int((spots[peak] == 1).sum())}
 
 
 MAIL_STALE_DAYS = 3  # older than this, the mail tab is ignored and the tracker card shows instead
@@ -595,7 +595,7 @@ def mail_couples_asking(df, year, cutoff):
         return empty
     event = pd.to_datetime(df["event_date"], errors="coerce")
     asked = pd.to_datetime(df["asked_date"], errors="coerce")
-    rows = df[(df["kind"] == "wedding") & (event.dt.year == year) & (asked <= cutoff)]
+    rows = df[(df["kind"] != "other") & (event.dt.year == year) & (asked <= cutoff)]   # unknown counts as a wedding
     if rows.empty:
         return empty
     ev = pd.to_datetime(rows["event_date"])
@@ -2170,11 +2170,13 @@ def render_glance(year):
         turned_prev = turnaways_as_of(inquiry_df, year - 1, last_year)
         why = dict(turnaway_breakdown(inquiry_df, year, pd.Timestamp(today)), turned_down=0)
 
-    sats = None
+    sats = sats_run = None
     try:
-        sats = peak_saturdays(get_matrix_values(year), year)
-    except Exception as e:
-        st.warning(f"Could not load the Availability Matrix: {str(e)[:100]}")
+        sat_df, sats_run = get_checker_saturdays()
+        if mail_is_fresh(sats_run, today):
+            sats = peak_saturdays(sat_df, year)
+    except Exception:
+        pass
 
     def vs(now, then):
         return f"{now - then:+d} vs {year - 1}" if now is not None and then is not None else None
@@ -2220,10 +2222,13 @@ def render_glance(year):
         left_out = ("Allied Arts Guild couples (the venue sends them to us), couples we turned away, "
                     "cancellations and non-wedding events aren't counted."
                     if from_clean else "Couples we turned away and cancellations aren't counted.")
+        never = (f" {rate['never_replied']} couples who never answered us at all aren't counted either "
+                 f"(last year at this point: {rate_prev.get('never_replied', 0)})."
+                 if from_clean else "")
         st.caption(
             f"Of the {rate['decided']} couples who have given us an answer, {rate['booked']} booked. "
             f"Same point last year: {rate_prev['booked']} of {rate_prev['decided']}. From Paul's Inquiry "
-            f"Tracker, where he records each couple's outcome. {left_out}{undated}"
+            f"Tracker, where he records each couple's outcome. {left_out}{never}{undated}"
         )
 
     c3, c4, _ = st.columns(3)
@@ -2231,7 +2236,8 @@ def render_glance(year):
         if sats:
             st.metric("Peak Saturdays full", f"{sats['full']} of {sats['total']}")
             st.caption(
-                f"Saturdays from April to October with no spots left, from the DJ Availability Matrix. "
+                f"Saturdays from April to October with no spot left, as the DJ availability checker counts "
+                f"them (each DJ's day, backups and Allied Arts Guild holds; counted {sats_run:%b} {sats_run.day}). "
                 f"{sats['one_spot']} more have one spot left."
             )
     with c4:
