@@ -2208,7 +2208,10 @@ def render_glance(year):
         st.caption(f"Events on the books for {year}, from the gig database's nightly count "
                    f"(as of {as_of:%b} {as_of.day}). " + " ".join(p for p in parts if p))
     with sec_year:
-        render_dj_counts(year, show_total=False, heading=False)
+        render_dj_counts(year, show_total=False, heading=False, caption=(
+            "From the Matrix, which includes AAG holds that have couple names. "
+            f"The total above is the gig database's count as of {as_of:%b} {as_of.day}, "
+            "and it can still include a just-cancelled event until it's cleared."))
         chart = create_sales_year_pace_chart(year, ya, yc)
         if chart:
             st.markdown(f"**Events booked for {year}, against the two years before** (earlier years lined up by date)")
@@ -2416,7 +2419,7 @@ def render_upcoming_events():
         st.error(f"Could not load upcoming events: {e}")
 
 
-def render_dj_counts(year, show_total=True, heading=True):
+def render_dj_counts(year, show_total=True, heading=True, caption=None):
     """Per-DJ counts from the Matrix; with show_total, the Gig DB event count above them."""
     if heading:
         st.subheader(f"🎧 Events Booked by DJ ({year})")
@@ -2455,7 +2458,7 @@ def render_dj_counts(year, show_total=True, heading=True):
                 )
             else:
                 st.caption(
-                    f"From the Matrix. A co-DJ event counts for both DJs. Unassigned (TBA): {tba_count}."
+                    caption or f"From the Matrix. A co-DJ event counts for both DJs. Unassigned (TBA): {tba_count}."
                 )
         else:
             st.info("No booking data available")
