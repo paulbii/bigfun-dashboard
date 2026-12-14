@@ -2120,6 +2120,12 @@ def render_glance(year):
     """How the sales year is going, against the same point in earlier years."""
     today = now_pacific().date()
 
+    # Sections in display order; filled below in whatever order the numbers are worked out.
+    sec_week, sec_year, sec_demand, sec_room, sec_detail = (st.container() for _ in range(5))
+    with sec_week:
+        render_upcoming_events()
+        st.divider()
+
     ya = yc = None
     try:
         ya = get_year_ahead_data()
@@ -2192,13 +2198,26 @@ def render_glance(year):
     rate = rate_fn(source_df, year, pd.Timestamp(today))
     rate_prev = rate_fn(source_df, year - 1, last_year)
 
-    c1, c2, c5 = st.columns(3)
+    with sec_year:
+        st.subheader(f"📈 How {year} is going")
+        c1, _, _ = st.columns(3)
     with c1:
         st.metric(f"{year} events booked", booked if booked is not None else "–", delta=vs(booked, prev))
         parts = [f"Same day last year: {prev}." if prev is not None else None,
                  f"Two years ago: {prev2}." if prev2 is not None else None]
         st.caption(f"Events on the books for {year}, from the gig database's nightly count "
                    f"(as of {as_of:%b} {as_of.day}). " + " ".join(p for p in parts if p))
+    with sec_year:
+        render_dj_counts(year, show_total=False, heading=False)
+        chart = create_sales_year_pace_chart(year, ya, yc)
+        if chart:
+            st.markdown(f"**Events booked for {year}, against the two years before** (earlier years lined up by date)")
+            st.plotly_chart(chart, use_container_width=True)
+        st.divider()
+
+    with sec_demand:
+        st.subheader("🙋 Demand")
+        c2, c5, c4 = st.columns(3)
     with c2:
         st.metric(f"Couples who asked about {year} weddings", asked["total"],
                   delta=vs(asked["total"], asked_prev["total"]))
@@ -2237,7 +2256,10 @@ def render_glance(year):
             f"Tracker, where he records each couple's outcome. {left_out}{never}{undated}"
         )
 
-    c3, c4, _ = st.columns(3)
+    with sec_room:
+        st.divider()
+        st.subheader("🗓️ Room")
+        c3, _, _ = st.columns(3)
     with c3:
         if sats:
             st.metric("Peak Saturdays full", f"{sats['full']} of {sats['total']}")
@@ -2253,15 +2275,19 @@ def render_glance(year):
             )
     with c4:
         st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
-        limits = why["unknown"] + why["aag"] + why["known"]
-        chose = f" {why['turned_down']} we chose not to take." if why["turned_down"] else ""
-        unmarked = f" {why['unmarked']} with no reason recorded." if why["unmarked"] else ""
-        st.caption(
-            f"Couples we had to say no to, from Paul's Inquiry Tracker. {why['true']} because every DJ "
-            f"was booked. {limits} because of limits we set: {why['unknown']} while {year} DJ availability "
-            f"wasn't known yet, {why['aag']} dates held for Allied Arts Guild couples, {why['known']} for other "
-            f"reasons.{chose}{unmarked} Same point last year: {turned_prev}."
-        )
+        if from_clean:
+            st.caption(f"Couples we had to say no to, from Paul's Inquiry Tracker. Same point last year: "
+                       f"{turned_prev}. The reasons are in the Room section below.")
+        else:
+            limits = why["unknown"] + why["aag"] + why["known"]
+            chose = f" {why['turned_down']} we chose not to take." if why["turned_down"] else ""
+            unmarked = f" {why['unmarked']} with no reason recorded." if why["unmarked"] else ""
+            st.caption(
+                f"Couples we had to say no to, from Paul's Inquiry Tracker. {why['true']} because every DJ "
+                f"was booked. {limits} because of limits we set: {why['unknown']} while {year} DJ availability "
+                f"wasn't known yet, {why['aag']} dates held for Allied Arts Guild couples, {why['known']} for other "
+                f"reasons.{chose}{unmarked} Same point last year: {turned_prev}."
+            )
 
     prev_cutoff = pd.Timestamp(_years_back(today, 1))
     mail_src = mail_df if from_mail else None
@@ -2278,70 +2304,71 @@ def render_glance(year):
         columns=["Wedding day"] + [f"{name} ({year})" if m == "open"
                                    else f"{name} ({year} / {year - 1})" for m, name in measures],
     ).set_index("Wedding day")
-    st.markdown(f"**Where the couples went:** {year} weddings, by the day of the wedding "
-                f"({year} / {year - 1} at this point)")
-    st.table(went)
-    notes = []
-    if not from_mail:
-        notes.append("Asked and Still deciding need the sales email count, which is out of date right now.")
-    if not from_clean:
-        notes.append("The outcome columns need the cleaned tracker tab, which is out of date right now.")
-    st.caption(
-        "Asked and Still deciding come from Paul's sales email; the rest from his Inquiry Tracker as each "
-        "couple decides, so they don't add up to Asked (the gap is mostly couples still deciding). Still deciding is "
-        f"{year} only: last year's couples have all answered by now. "
-        "Said no: the couple told us no. Went quiet: they stopped answering. "
-        "Allied Arts Guild couples and cancellations aren't counted, except in Turned away, which matches "
-        "the card above. " + " ".join(notes)
-    )
+    with sec_detail:
+        st.divider()
+        st.subheader("🔍 Detail")
+        st.caption("For when a number above looks odd.")
+    with sec_room:
+        if from_clean:
+            reasons = turnaway_reasons_by_day(clean_df, year, pd.Timestamp(today))
+            labels = [("true", "Every DJ was booked"),
+                      ("unknown", f"Before the {year} DJ dates were in"),
+                      ("aag", "Date held for Allied Arts Guild"),
+                      ("known", "Another limit we set"),
+                      ("turned_down", "We chose not to take it"),
+                      ("unmarked", "No reason recorded")]
+            rows = [(label, reasons[k]["peak_sat"], reasons[k]["other"], reasons[k]["peak_sat"] + reasons[k]["other"])
+                    for k, label in labels if reasons[k]["peak_sat"] + reasons[k]["other"]]
+            if rows:
+                st.markdown(f"**Why we turned couples away:** {year} weddings")
+                st.table(pd.DataFrame(rows, columns=["Reason", "Peak Saturdays", "Other days", "Total"]).set_index("Reason"))
+                prev = turnaway_reasons_by_day(clean_df, year - 1, prev_cutoff)
+                unmarked_prev = sum(prev["unmarked"].values())
+                total_prev = sum(sum(v.values()) for v in prev.values())
+                prev_note = (f" Last year at this point {unmarked_prev} of {total_prev} had no reason recorded "
+                             "(the reason field started in January 2026), so the two years can't be compared by reason."
+                             if total_prev and unmarked_prev * 2 > total_prev else "")
+                st.caption(
+                    "From the Capacity Status Paul records in his Inquiry Tracker. Only \"Every DJ was booked\" means we "
+                    "had no room; the rest are limits we set or couples we chose not to take." + prev_note
+                )
 
-    if from_clean:
-        reasons = turnaway_reasons_by_day(clean_df, year, pd.Timestamp(today))
-        labels = [("true", "Every DJ was booked"),
-                  ("unknown", f"Before the {year} DJ dates were in"),
-                  ("aag", "Date held for Allied Arts Guild"),
-                  ("known", "Another limit we set"),
-                  ("turned_down", "We chose not to take it"),
-                  ("unmarked", "No reason recorded")]
-        rows = [(label, reasons[k]["peak_sat"], reasons[k]["other"], reasons[k]["peak_sat"] + reasons[k]["other"])
-                for k, label in labels if reasons[k]["peak_sat"] + reasons[k]["other"]]
-        if rows:
-            st.markdown(f"**Why we turned couples away:** {year} weddings")
-            st.table(pd.DataFrame(rows, columns=["Reason", "Peak Saturdays", "Other days", "Total"]).set_index("Reason"))
-            prev = turnaway_reasons_by_day(clean_df, year - 1, prev_cutoff)
-            unmarked_prev = sum(prev["unmarked"].values())
-            total_prev = sum(sum(v.values()) for v in prev.values())
-            prev_note = (f" Last year at this point {unmarked_prev} of {total_prev} had no reason recorded "
-                         "(the reason field started in January 2026), so the two years can't be compared by reason."
-                         if total_prev and unmarked_prev * 2 > total_prev else "")
-            st.caption(
-                "From the Capacity Status Paul records in his Inquiry Tracker. Only \"Every DJ was booked\" means we "
-                "had no room; the rest are limits we set or couples we chose not to take." + prev_note
-            )
+    with sec_detail:
+        st.markdown(f"**Where the couples went:** {year} weddings, by the day of the wedding "
+                    f"({year} / {year - 1} at this point)")
+        st.table(went)
+        notes = []
+        if not from_mail:
+            notes.append("Asked and Still deciding need the sales email count, which is out of date right now.")
+        if not from_clean:
+            notes.append("The outcome columns need the cleaned tracker tab, which is out of date right now.")
+        st.caption(
+            "Asked and Still deciding come from Paul's sales email; the rest from his Inquiry Tracker as each "
+            "couple decides, so they don't add up to Asked (the gap is mostly couples still deciding). Still deciding is "
+            f"{year} only: last year's couples have all answered by now. "
+            "Said no: the couple told us no. Went quiet: they stopped answering. "
+            "Allied Arts Guild couples and cancellations aren't counted, except in Turned away, which matches "
+            "the card above. " + " ".join(notes)
+        )
 
-    st.markdown(f"**Where couples are asking:** {year} weddings by venue ({year} / {year - 1} at this point)")
-    days = st.radio("Wedding day", ["All days", "Peak Saturdays", "Other days"], horizontal=True,
-                    label_visibility="collapsed", key="venue_days")
-    if from_mail:
-        v = venue_demand(mail_df, year, pd.Timestamp(today), prev_cutoff, clean_df=clean_src,
-                         days={"All days": "all", "Peak Saturdays": "peak_sat", "Other days": "other"}[days])
-        years = f"{year} / {year - 1}"
-        table = pd.DataFrame({
-            "Venue": v["Venue"],
-            f"Asked ({years})": [f"{a} / {b}" for a, b in zip(v["asked"], v["asked_prev"])],
-            f"Booked ({years})": [f"{a} / {b}" if from_clean else "–" for a, b in zip(v["booked"], v["booked_prev"])],
-        }).set_index("Venue")
-        st.table(table)
-        st.caption("Asked: the venue named in the subject line of Paul's sales email, or else in the couple's own "
-                   "email. Booked: the venue in his Inquiry Tracker. Peak Saturdays are April to October. Some "
-                   "couples write before they have a venue, most of them for Saturdays.")
-    else:
-        st.caption("Needs the sales email count, which is out of date right now.")
-
-    chart = create_sales_year_pace_chart(year, ya, yc)
-    if chart:
-        st.markdown(f"**Events booked for {year}, against the two years before** (earlier years lined up by date)")
-        st.plotly_chart(chart, use_container_width=True)
+        st.markdown(f"**Where couples are asking:** {year} weddings by venue ({year} / {year - 1} at this point)")
+        days = st.radio("Wedding day", ["All days", "Peak Saturdays", "Other days"], horizontal=True,
+                        label_visibility="collapsed", key="venue_days")
+        if from_mail:
+            v = venue_demand(mail_df, year, pd.Timestamp(today), prev_cutoff, clean_df=clean_src,
+                             days={"All days": "all", "Peak Saturdays": "peak_sat", "Other days": "other"}[days])
+            years = f"{year} / {year - 1}"
+            table = pd.DataFrame({
+                "Venue": v["Venue"],
+                f"Asked ({years})": [f"{a} / {b}" for a, b in zip(v["asked"], v["asked_prev"])],
+                f"Booked ({years})": [f"{a} / {b}" if from_clean else "–" for a, b in zip(v["booked"], v["booked_prev"])],
+            }).set_index("Venue")
+            st.table(table)
+            st.caption("Asked: the venue named in the subject line of Paul's sales email, or else in the couple's own "
+                       "email. Booked: the venue in his Inquiry Tracker. Peak Saturdays are April to October. Some "
+                       "couples write before they have a venue, most of them for Saturdays.")
+        else:
+            st.caption("Needs the sales email count, which is out of date right now.")
 
 
 def render_upcoming_events():
@@ -2389,9 +2416,12 @@ def render_upcoming_events():
         st.error(f"Could not load upcoming events: {e}")
 
 
-def render_dj_counts(year, show_total=True):
+def render_dj_counts(year, show_total=True, heading=True):
     """Per-DJ counts from the Matrix; with show_total, the Gig DB event count above them."""
-    st.subheader(f"🎧 Events Booked by DJ ({year})")
+    if heading:
+        st.subheader(f"🎧 Events Booked by DJ ({year})")
+    else:
+        st.markdown("**Events by DJ**")
     
     try:
         dj_counts = get_dj_booking_counts(year)
@@ -2942,10 +2972,6 @@ def main():
     tab_now, tab_study = st.tabs([f"📌 {year} at a glance", f"📚 {EVENT_YEAR} sales study"])
     with tab_now:
         render_glance(year)
-        st.divider()
-        render_upcoming_events()
-        st.divider()
-        render_dj_counts(year, show_total=False)
     with tab_study:
         render_study()
 
