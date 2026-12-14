@@ -133,17 +133,25 @@ def test_turnaways_count_full_and_we_turn_down_by_cutoff():
 # -- peak_saturdays: the checker's count, never the Matrix's NO SPOTS / 1 SPOT columns ----
 
 SATURDAYS = pd.DataFrame([
-    {"event_date": "2027-03-27", "peak": "no", "spots": "0"},     # before April
-    {"event_date": "2027-04-17", "peak": "yes", "spots": "0"},
-    {"event_date": "2027-05-01", "peak": "yes", "spots": "0"},
-    {"event_date": "2027-05-15", "peak": "yes", "spots": "1"},
-    {"event_date": "2027-06-05", "peak": "yes", "spots": "2"},
+    {"event_date": "2027-03-27", "peak": "no", "spots": "0", "aag_reserved": "no", "spots_without_hold": "0"},
+    {"event_date": "2027-04-17", "peak": "yes", "spots": "0", "aag_reserved": "no", "spots_without_hold": "0"},
+    {"event_date": "2027-05-01", "peak": "yes", "spots": "0", "aag_reserved": "yes", "spots_without_hold": "1"},
+    {"event_date": "2027-05-08", "peak": "yes", "spots": "0", "aag_reserved": "yes", "spots_without_hold": "0"},
+    {"event_date": "2027-05-15", "peak": "yes", "spots": "1", "aag_reserved": "yes", "spots_without_hold": "2"},
+    {"event_date": "2027-05-22", "peak": "yes", "spots": "1", "aag_reserved": "no", "spots_without_hold": "1"},
+    {"event_date": "2027-06-05", "peak": "yes", "spots": "2", "aag_reserved": "no", "spots_without_hold": "2"},
 ])
 
 
 def test_peak_saturdays_counts_the_checkers_full_and_one_spot_dates():
     # 2027 has 31 Saturdays from April 3 to October 30
-    assert peak_saturdays(SATURDAYS, 2027) == {"total": 31, "full": 2, "one_spot": 1}
+    assert peak_saturdays(SATURDAYS, 2027) == {"total": 31, "full": 3, "one_spot": 2,
+                                               "full_for_aag": 1, "one_spot_for_aag": 1}
+
+
+def test_peak_saturdays_before_the_hold_column_existed():
+    old = SATURDAYS.drop(columns=["aag_reserved", "spots_without_hold"])
+    assert peak_saturdays(old, 2027) == {"total": 31, "full": 3, "one_spot": 2, "full_for_aag": 0, "one_spot_for_aag": 0}
 
 
 def test_peak_saturdays_without_the_checker_tab_is_none():

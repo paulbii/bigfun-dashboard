@@ -560,7 +560,13 @@ def peak_saturdays(saturdays, year):
     day = pd.to_datetime(saturdays["event_date"], errors="coerce")
     spots = pd.to_numeric(saturdays["spots"], errors="coerce")
     peak = saturdays[(day.dt.year == year) & day.dt.month.isin(PEAK_MONTHS)].index
-    return {"total": total, "full": int((spots[peak] <= 0).sum()), "one_spot": int((spots[peak] == 1).sum())}
+    full, one = spots[peak] <= 0, spots[peak] == 1
+    # dates whose count is down a spot only because of an Allied Arts Guild hold
+    free = pd.to_numeric(saturdays.get("spots_without_hold", spots), errors="coerce")[peak]
+    held = saturdays.get("aag_reserved", pd.Series("no", index=saturdays.index))[peak] == "yes"
+    return {"total": total, "full": int(full.sum()), "one_spot": int(one.sum()),
+            "full_for_aag": int((full & held & (free >= 1)).sum()),
+            "one_spot_for_aag": int((one & held & (free >= 2)).sum())}
 
 
 MAIL_STALE_DAYS = 3  # older than this, the mail tab is ignored and the tracker card shows instead
@@ -2235,10 +2241,15 @@ def render_glance(year):
     with c3:
         if sats:
             st.metric("Peak Saturdays full", f"{sats['full']} of {sats['total']}")
+            held = sats["full_for_aag"]
+            split = (f"{sats['full'] - held} with every DJ booked, {held} only because a date is held for "
+                     f"Allied Arts Guild. " if held else "")
+            one_held = (f" ({sats['one_spot_for_aag']} of them would have two without an Allied Arts Guild hold)"
+                        if sats["one_spot_for_aag"] else "")
             st.caption(
                 f"Saturdays from April to October with no spot left, as the DJ availability checker counts "
-                f"them (each DJ's day, backups and Allied Arts Guild holds; counted {sats_run:%b} {sats_run.day}). "
-                f"{sats['one_spot']} more have one spot left."
+                f"them (counted {sats_run:%b} {sats_run.day}). {split}"
+                f"{sats['one_spot']} more have one spot left{one_held}."
             )
     with c4:
         st.metric(f"Couples turned away ({year})", turned, delta=vs(turned, turned_prev), delta_color="off")
