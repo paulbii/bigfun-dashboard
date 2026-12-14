@@ -2206,12 +2206,13 @@ def render_glance(year):
         parts = [f"Same day last year: {prev}." if prev is not None else None,
                  f"Two years ago: {prev2}." if prev2 is not None else None]
         st.caption(f"Events on the books for {year}, from the gig database's nightly count "
-                   f"(as of {as_of:%b} {as_of.day}). " + " ".join(p for p in parts if p))
+                   f"(as of {as_of:%b} {as_of.day}). " + " ".join(p for p in parts if p)
+                   + " A just-cancelled event stays in this count until it's cleared from the gig database.")
     with sec_year:
         render_dj_counts(year, show_total=False, heading=False, caption=(
-            "From the Matrix, which includes AAG holds that have couple names. "
-            f"The total above is the gig database's count as of {as_of:%b} {as_of.day}, "
-            "and it can still include a just-cancelled event until it's cleared."))
+            "Each DJ's number comes from the Availability Matrix and includes AAG dates held "
+            "with a couple's name, so they won't always add up to "
+            + (f"the {booked} events booked above." if booked is not None else "the events booked above.")))
         chart = create_sales_year_pace_chart(year, ya, yc)
         if chart:
             st.markdown(f"**Events booked for {year}, against the two years before** (earlier years lined up by date)")
